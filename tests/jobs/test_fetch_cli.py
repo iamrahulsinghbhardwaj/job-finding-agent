@@ -115,3 +115,13 @@ def test_ashby_company_works(capsys: pytest.CaptureFixture[str]) -> None:
         "https://jobs.ashbyhq.com/openai/83b21911-d467-44ab-af3b-c0b898488ab4"
     )
     assert lines[-1] == "2 jobs, 0 unknown location (0.0%)"
+
+
+def test_fetch_refuses_to_run_in_ci(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CI", "true")
+    assert main(["--company", "stripe"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "run it locally, not in CI" in captured.err

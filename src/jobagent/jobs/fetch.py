@@ -1,4 +1,5 @@
-"""Fetch one company's jobs live.
+"""Fetch one company's jobs live. Local debugging only: it prints titles and links, so it refuses
+to run in CI (Actions logs are public).
 
     python -m jobagent.jobs.fetch --company stripe --limit 10
     python -m jobagent.jobs.fetch --company amazon --country IN --keywords "Software Development Engineer"
@@ -15,6 +16,7 @@ from pathlib import Path
 
 from jobagent.adapters import UnsupportedPlatformError, build_source
 from jobagent.adapters.common import ScopeError
+from jobagent.core.ci import refuse_in_ci
 from jobagent.core.http import BlockedError, FetchError, PoliteClient
 from jobagent.core.models import Company, NormalizedJob, RawJob, SearchSpec, SourceStatus
 from jobagent.core.registry import RegistryError, load_registry
@@ -70,6 +72,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--keywords", action="append", default=[], help="search keywords (repeatable)")
     parser.add_argument("--country", action="append", default=[], help="ISO-2 country code (repeatable)")
     args = parser.parse_args(argv)
+    if refuse_in_ci("jobagent.jobs.fetch"):
+        return 2
     try:
         spec = SearchSpec(keywords=args.keywords, countries=args.country)
     except ValueError as exc:

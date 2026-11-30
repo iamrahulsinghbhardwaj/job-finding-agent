@@ -312,15 +312,39 @@ The main failure mode is silent: a source quietly returns zero jobs because the 
 
 ## 12. Compliance and guardrails
 
-- Read only public job data; no logins, no CAPTCHAs, no proxies to evade blocks
+The permanent rules for building this project live in `CLAUDE.md`; this section mirrors them.
+
+**Crawling**
+- Read only public job data; no logins, no CAPTCHAs, no proxies to evade blocks; a 403 or block stops the source
 - Respect robots.txt and per-domain delays; a site that blocks automation moves to email alerts
 - No LinkedIn, Naukri or Work at a Startup scraping
-- Never submit applications; never send outreach email; drafts only, one follow-up maximum (the digest goes only to me, from a dedicated bot account)
-- Contacts only from public routes (published email, company careers address, public profile); no guessed emails or SMTP probing
-- Daily cap of 5 outreach drafts
-- Agents have step limits and budgets; every agent action is logged
-- Public repo: no CV, tokens or job data are ever committed
-- HTTP: `PoliteClient` (`core/http.py`) for crawling public sites and plain downloads (the CV via its SAS URL); the SDKs for my own accounts' APIs (OpenAI, Gmail)
+- HTTP: `PoliteClient` (`core/http.py`) for crawling public sites and plain downloads (the CV via its SAS URL, the tiktoken table); the SDKs for my own accounts' APIs (OpenAI, Gmail)
+
+**Logging** (Actions logs are public)
+- Counts and ids only: never job titles, descriptions or ranking reasons, CV or profile text, email addresses, subjects or content, tokens or keys, or URLs with a query string (host + path only)
+- `httpx`/`httpx2` and the Google API client log at WARNING; SQLAlchemy engines use `hide_parameters=True`
+- Error messages that reach logs carry type, host and status only, never response bodies or input values
+- Tools that print job details (local debugging, `evals.label`) refuse to run in CI
+
+**Agents**
+- Every agent loop has a maximum step count, a token budget, and tool outputs capped at a fixed size (text extracts only, never raw HTML)
+- Every tool call is logged as tool name + counts only
+
+**Outreach**
+- Never submit applications. The system only ever creates drafts; it never sends email to anyone except the digest to me (`DIGEST_TO`, from a dedicated bot account)
+- One follow-up maximum; daily cap of 5 outreach drafts; 60-day cool-off after a skip or contact
+
+**Contacts**
+- Only from public routes: a published email, a company careers/contact address, a public profile URL
+- No guessed email patterns, no SMTP probing, no scraping behind logins
+
+**Tiers**
+- Tiers in `companies.yaml` are set by me and always win; a company there is confirmed
+- Companies found in the YC directory get `T1_STARTUP` by policy (confirmed)
+- Any other new company gets a suggested tier and stays `review_status = unreviewed` until I confirm it; unreviewed companies appear only in the digest's Unreviewed section, never among jobs or suggestions
+
+**Data**
+- No private data is ever committed: CV, profile, tokens, keys, my rankings or labels. Public job postings used as test fixtures are fine
 
 ---
 

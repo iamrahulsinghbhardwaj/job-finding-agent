@@ -37,12 +37,12 @@ from evals import store
 from evals.common import EvalError, companies, current_profile
 from evals.store import RANKED, REJECTED, Key, StoredJob
 from jobagent.adapters import build_source
+from jobagent.core.ci import refuse_in_ci
 from jobagent.core.contracts import JobSource
 from jobagent.core.http import PoliteClient
 from jobagent.core.models import Company, SourceStatus
 from jobagent.core.settings import Settings
 from jobagent.db.session import make_engine
-from jobagent.jobs.run import in_ci
 from jobagent.pipeline.filter import passes
 
 CARD_LIMIT = 30
@@ -373,8 +373,7 @@ async def _label(args: argparse.Namespace, session: Session, settings: Settings)
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
-    if in_ci():
-        print("evals.label is interactive and prints job details: run it locally, not in CI", file=sys.stderr)
+    if refuse_in_ci("evals.label"):
         return 2
     settings = Settings()
     engine = make_engine(settings.require("database_url"))

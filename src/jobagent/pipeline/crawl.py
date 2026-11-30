@@ -24,11 +24,12 @@ from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any
 
+from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from jobagent.adapters import build_source
 from jobagent.core.contracts import JobSource, QueryLedger
-from jobagent.core.http import PoliteClient
+from jobagent.core.http import FetchError, PoliteClient
 from jobagent.core.models import Company, NormalizedJob, RawJob, SearchSpec, SourceConfig, SourceStatus, Tier
 from jobagent.db import repo
 from jobagent.pipeline.normalize import NormalizeStats, normalize_all, source_key
@@ -162,7 +163,7 @@ async def _fetch(
             async for job in source.search(spec, plan.known, plan.ledger):
                 raws.append(job)
     except Exception as exc:  # isolation: one source must never stop the run
-        return _Fetched(raws, full_listing=False, error=_describe(exc))
+        return _Fetched(raws, full_listing=False, error=describe_error(exc))
     return _Fetched(raws, full_listing=source.full_listing, error=None, source=source)
 
 
@@ -203,7 +204,7 @@ def _store(session: Session, run_id: int, plan: _Plan, result: _Fetched) -> _Sto
     except Exception as exc:  # a storage failure is one source's error, not the run's
         new = set()
         stored = []
-        errors.append(f"store: {_describe(exc)}")
+        errors.append(f"store: {describe_error(exc)}")
     for error in errors:
         with session.begin_nested():
             repo.record_dead_letter(session, run_id=run_id, source_id=plan.source_id, error=error)
@@ -223,8 +224,16 @@ def _crawled(jobs: Sequence[NormalizedJob], known: AbstractSet[str]) -> list[Cra
     return out
 
 
-def _describe(exc: BaseException) -> str:
-    """Short, body-free error text for dead_letter (FetchError messages carry host and status only)."""
+def describe_error(exc: BaseException) -> str:
+    """Error text for dead_letter: the error type, plus field names for a validation error. Never the
+    message of an arbitrary exception, which can quote the data (a job title, a URL). FetchError
+    messages are built from host and status only, so they are kept."""
+    name = type(exc).__name__
     if isinstance(exc, TimeoutError):
-        return "TimeoutError: source took too long"
-    return f"{type(exc).__name__}: {exc}"[:_MAX_ERROR]
+        return f"{name}: source took too long"
+    if isinstance(exc, FetchError):
+        return f"{name}: {exc}"[:_MAX_ERROR]
+    if isinstance(exc, ValidationError):
+        fields = sorted({".".join(map(str, e["loc"])) or "model" for e in exc.errors()})
+        return f"{name}: invalid {', '.join(fields)}"[:_MAX_ERROR]
+    return name

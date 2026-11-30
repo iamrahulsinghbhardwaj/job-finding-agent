@@ -5,9 +5,10 @@ from decimal import Decimal
 import pytest
 from pydantic import HttpUrl
 
+from jobagent.core.ci import in_ci
 from jobagent.core.llm import LlmCall, LlmLedger
 from jobagent.core.models import Company, Platform, RawJob, SourceConfig, Tier
-from jobagent.jobs.run import RANK_OPTIONS, format_rank, format_top, in_ci
+from jobagent.jobs.run import RANK_OPTIONS, format_rank, format_top
 from jobagent.pipeline.normalize import normalize
 from jobagent.pipeline.rank import RULE_MODEL, Ranked, RankReport, RankRun
 
@@ -122,3 +123,15 @@ def test_dry_run_is_now_a_full_run_needing_the_database(capsys: pytest.CaptureFi
 
     assert main(["--dry-run"]) == 2  # no DATABASE_URL in tests: it tried the full run
     assert "DATABASE_URL is not set" in capsys.readouterr().err
+
+
+def test_openai_and_httpx_loggers_stay_quiet_even_with_openai_debug(monkeypatch: pytest.MonkeyPatch) -> None:
+    import logging
+
+    from jobagent.jobs.run import configure_logging
+
+    for name in ("openai", "httpx"):
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.DEBUG)  # as OPENAI_LOG=debug would
+    configure_logging()
+    for name in ("openai", "httpx"):
+        assert logging.getLogger(name).getEffectiveLevel() == logging.WARNING
