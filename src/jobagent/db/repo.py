@@ -9,7 +9,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Executable, bindparam, func, select, tuple_, update
+from sqlalchemy import CursorResult, Executable, bindparam, case, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -21,6 +21,9 @@ JobKey = tuple[str, str]  # (company slug, source job id): a job's identity acro
 
 ACTIVE = "active"
 STALE = "stale"
+CONFIRMED = "confirmed"
+UNREVIEWED = "unreviewed"
+YC = "yc"
 _BATCH = 500  # rows per INSERT, well under Postgres' 65,535 bind-parameter limit
 _MAX_ERROR = 500
 _CUSTOM_PLATFORMS = frozenset({Platform.AMAZON, Platform.CUSTOM})  # in-house sites, one company each
@@ -122,8 +125,9 @@ SourceRef = tuple[str, str, str]  # (company slug, platform, tenant)
 def sync_registry(session: Session, companies: Iterable[core.Company]) -> dict[SourceRef, int]:
     """Upsert registry companies and their sources; return source ids by (slug, platform, tenant).
 
-    Registry fields (name, tier, flags, source config, status) always win over the DB copy.
-    Nothing is deleted: a company or source removed from the YAML keeps its rows and history.
+    Registry fields (name, tier, flags, source config, status) always win over the DB copy, and a
+    registry company is confirmed (I put it there). source_list keeps where a company was first
+    found (e.g. "yc"). Nothing is deleted: a company or source removed from the YAML keeps its rows.
     """
     ids: dict[SourceRef, int] = {}
     for company in companies:
@@ -135,12 +139,14 @@ def sync_registry(session: Session, companies: Iterable[core.Company]) -> dict[S
             india_presence=company.india_presence,
             europe_presence=company.europe_presence,
             us_transfer_path=company.us_transfer_path,
+            review_status=CONFIRMED,
         )
         stmt = stmt.on_conflict_do_update(
             constraint="uq_company_slug",
             set_={
                 "name": stmt.excluded.name,
                 "tier": stmt.excluded.tier,
+                "review_status": CONFIRMED,
                 "india_presence": stmt.excluded.india_presence,
                 "europe_presence": stmt.excluded.europe_presence,
                 "us_transfer_path": stmt.excluded.us_transfer_path,
@@ -170,6 +176,66 @@ def sync_registry(session: Session, companies: Iterable[core.Company]) -> dict[S
                 source_stmt
             ).scalar_one()
     return ids
+
+
+def add_discovered_company(
+    session: Session,
+    *,
+    slug: str,
+    name: str,
+    source_list: str,
+    suggested_tier: core.Tier,
+    website: str | None = None,
+    one_liner: str | None = None,
+    hq_location: str | None = None,
+    niche: str | None = None,
+    yc_batch: str | None = None,
+    team_size: int | None = None,
+) -> int:
+    """Add a company the agent found (not in companies.yaml). Tier policy (CLAUDE.md "Tiers"):
+    YC-sourced -> T1_STARTUP, confirmed; anything else -> the suggested tier, unreviewed.
+    If the slug exists, empty fields are filled, and:
+    - the YC source finding an UNREVIEWED company upgrades it to confirmed T1_STARTUP;
+    - a confirmed company (registry, YC, or confirmed by me) keeps its tier and status: never
+      downgraded, never touched. Registry companies are always confirmed (sync_registry).
+    source_list keeps where the company was first found. Returns the company id."""
+    is_yc = source_list == YC
+    stmt = pg_insert(Company).values(
+        slug=slug,
+        name=name,
+        tier=core.Tier.T1_STARTUP.value if is_yc else suggested_tier.value,
+        review_status=CONFIRMED if is_yc else UNREVIEWED,
+        source_list=source_list,
+        website=website,
+        one_liner=one_liner,
+        hq_location=hq_location,
+        niche=niche,
+        yc_batch=yc_batch,
+        team_size=team_size,
+    )
+    fill = ("source_list", "website", "one_liner", "hq_location", "niche", "yc_batch", "team_size")
+    set_: dict[str, Any] = {
+        name: func.coalesce(getattr(Company, name), getattr(stmt.excluded, name)) for name in fill
+    }
+    if is_yc:  # upgrade an unreviewed company; a confirmed one keeps everything
+        unreviewed = Company.review_status == UNREVIEWED
+        set_["tier"] = case((unreviewed, core.Tier.T1_STARTUP.value), else_=Company.tier)
+        set_["review_status"] = case((unreviewed, CONFIRMED), else_=Company.review_status)
+    stmt = stmt.on_conflict_do_update(constraint="uq_company_slug", set_=set_).returning(Company.id)
+    return session.execute(stmt).scalar_one()
+
+
+def confirm_company(session: Session, slug: str, tier: core.Tier) -> None:
+    """I confirmed an unreviewed company, with its tier."""
+    stmt = update(Company).where(Company.slug == slug).values(tier=tier.value, review_status=CONFIRMED)
+    if _rowcount(session, stmt) == 0:
+        raise KeyError(f"no company {slug!r}")
+
+
+def unreviewed_companies(session: Session) -> Sequence[Company]:
+    """For the digest's Unreviewed section (the only place they appear)."""
+    stmt = select(Company).where(Company.review_status == UNREVIEWED).order_by(Company.id)
+    return session.scalars(stmt).all()
 
 
 def start_run(session: Session) -> int:

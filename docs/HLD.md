@@ -221,16 +221,18 @@ Subject carries the counts, e.g. "14 new: 3 Tier 1, 6 Startup, 5 Other". No new 
 
 ## 9. Data model
 
-Seven tables in one Postgres database; the company row is the hub everything else hangs off.
+The tables live in one Postgres database; the company row is the hub everything else hangs off.
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
-| Company | id, name, tier, source_list, india_presence, europe_presence, us_transfer_path, yc_batch, last_round_date, team_size, review_status | Tier set by me; review_status = unreviewed / confirmed |
+| Company | id, name, tier, source_list, india_presence, europe_presence, us_transfer_path, yc_batch, last_round_date, team_size, review_status, website, one_liner, hq_location, niche | Tier set by me (YC-sourced: T1_STARTUP by policy); review_status = unreviewed / confirmed; unreviewed only in the Unreviewed section |
 | Source | id, company_id, kind (platform / custom / email_alert / yc), platform, tenant_config (JSON), health_status, last_ok_at, expected_job_count | One company can have several sources |
 | Job | id, company_id, source_id, source_job_id, title, country, city, url, posted_at, min_yoe, visa_label, description_hash, first_seen, last_seen, status | Unique on (company_id, source_job_id) |
 | Ranking | job_id, model, score, fit, reason, ranked_at | One row per job per profile version |
-| Signal | id, company_id, kind (funding / batch / launch / first_eng_post / blog), occurred_at, url | Drives Hot signals and suggestions |
-| Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed), gmail_draft_id, last_action_at, cool_off_until | One open row per company |
+| Signal | id, company_id, kind (new_batch / first_eng_post / team_growth / new_role / funding / launch), occurred_at, detail, url, dedupe_key | Drives Hot signals and suggestions. Unique on (company_id, kind, dedupe_key): batch / job id / "to:<size reached>" / url |
+| Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed), gmail_draft_id, brief_json, drafted_at, followed_up_at, last_action_at, cool_off_until | One open row per company (partial unique index); drafts only; the daily cap counts first drafts and follow-ups |
+| Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error | Reply commands; unique per Gmail message, so applied once |
+| Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its job or company; unique per (run_id, number) |
 | Run | id, started_at, finished_at, per_source_counts (JSON), emailed_job_ids, cost_usd | Idempotency + observability |
 
 The CV and preference weights stay out of the public repo. The CV lives in a private Azure Blob container (see §10); preference weights live in a private config loaded at run time.

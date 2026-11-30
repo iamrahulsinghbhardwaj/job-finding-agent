@@ -96,12 +96,13 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
 - [ ] YC job listings adapter (salary, experience, visa fields)
 - [ ] Startup companies tracked even with zero openings; visa label on roles
-- [ ] Migrations: Signal, Outreach
+- [x] Migrations: Signal, Outreach, Command, Digest item; company startup fields (Brick 20)
 - [ ] Signal detection: funding round, new batch, launch, first engineering post
 - [ ] Take-your-shot scorer: 3–5 per run, max 2 per niche, 60-day cool-off
 - [ ] Research agent: brief + Gmail draft (10-step limit, public contacts only, never sends)
 - [ ] Reply-command parser: `draft N`, `skip N reason`, `snooze N`, `confirm N tier`
 - [ ] Outreach tracker: drafted → sent → followed_up → replied; one follow-up after 7 days; 5 drafts/day cap
+- [ ] Brick 30: auto-close outreach rows in `followed_up` with no reply after 14 days (starts the 60-day cool-off)
 - [ ] Digest sections: Hot signals, Open roles, Take your shot, Outreach tracker
 - [ ] **Gate:** first cold email sent from an agent draft
 
