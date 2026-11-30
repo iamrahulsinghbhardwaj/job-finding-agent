@@ -10,6 +10,7 @@ from typing import Any
 
 from sqlalchemy import (
     ARRAY,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     Integer,
     MetaData,
     Numeric,
+    SmallInteger,
     String,
     Text,
     UniqueConstraint,
@@ -173,3 +175,47 @@ class CvProfile(Base):
     model: Mapped[str] = mapped_column(String(100))
     profile_json: Mapped[Json]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class EvalLabel(Base):
+    """One hand label per job for the ranking evals (evals/label.py): 2 = would apply, 1 = maybe,
+    0 = no. Keyed by company slug + the source's own job id, which survive a rebuilt database
+    (job.id would not). Labelling the same job again replaces the label. shown_as records which
+    pool the card came from: a ranked filter survivor, or a filter-rejected job (the filter check).
+    """
+
+    __tablename__ = "eval_label"
+    __table_args__ = (
+        UniqueConstraint("company_slug", "source_job_id"),
+        CheckConstraint("label IN (0, 1, 2)", name="label"),
+        CheckConstraint("shown_as IN ('ranked', 'rejected')", name="shown_as"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_slug: Mapped[str] = mapped_column(String(100))
+    source_job_id: Mapped[str] = mapped_column(String(200))
+    label: Mapped[int] = mapped_column(SmallInteger)
+    shown_as: Mapped[str] = mapped_column(String(10))
+    labelled_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class EvalResult(Base):
+    """One row per eval run (evals/run_eval.py). kind "eval": the metrics; kind "noise": the
+    per-metric difference between two identical runs (the noise floor). Counts and metrics only."""
+
+    __tablename__ = "eval_result"
+    __table_args__ = (CheckConstraint("kind IN ('eval', 'noise')", name="kind"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    kind: Mapped[str] = mapped_column(String(10))
+    model: Mapped[str] = mapped_column(String(100))
+    prompt_hash: Mapped[str] = mapped_column(String(16))
+    effective_profile_hash: Mapped[str] = mapped_column(String(64))
+    repeat: Mapped[int]
+    labelled: Mapped[int]  # labelled jobs that pass the filter (the ranking set)
+    relevant: Mapped[int]  # of those, labelled "would apply"
+    metrics: Mapped[Json]  # {"precision@10": 0.7, ...}; a metric with no answer is null
+    rejected_labelled: Mapped[int]  # labelled jobs the filter rejects
+    rejected_would_apply: Mapped[int]
+    cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))

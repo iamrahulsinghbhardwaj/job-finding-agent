@@ -135,6 +135,24 @@ run that never started.
 3. Every successful *sending* run pings it at the very end (dry runs do not, so a dry run can
    never hide stopped sends). A failed ping never fails the run.
 
+## Ranking evals
+
+Check whether a prompt or model change made the ranking better or worse, against your own labels.
+Labels and results live in the database (`eval_label`, `eval_result`); output is counts and metrics only.
+
+```bash
+uv run python -m evals.label                 # label 30 jobs: 2 = would apply, 1 = maybe, 0 = no
+uv run python -m evals.run_eval --noise-check    # once per model / --repeat: how much a rerun moves
+uv run python -m evals.run_eval              # Precision@10, Recall@20, MRR, nDCG@10 and the change
+```
+
+- Labelling is blind: no score, fit or reason (`--show-reason` adds the reason). Cards cover High,
+  Medium and Low, and `--include-rejected PCT` (default 10) mixes in jobs the filter dropped.
+- `run_eval` re-ranks labelled jobs with the current prompt and `RANK_MODEL` (`--model` to try
+  another) and never touches stored rankings. `--repeat N` averages N rankings per job. A change no
+  bigger than the last noise check shows as `~ (noise)`. About $0.002 per job per repeat.
+- Run `evals.label` locally only: it prints job details.
+
 ## License
 
 See [LICENSE](LICENSE).
