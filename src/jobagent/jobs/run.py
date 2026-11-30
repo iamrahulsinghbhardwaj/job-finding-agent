@@ -17,7 +17,6 @@ send, mark; an interrupted send is reconciled first). No new jobs -> no email.
 import argparse
 import asyncio
 import logging
-import os
 import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -30,6 +29,7 @@ from openai import AsyncOpenAI
 from sqlalchemy.orm import Session
 
 from jobagent.core import healthcheck
+from jobagent.core.ci import in_ci
 from jobagent.core.http import FetchError, PoliteClient
 from jobagent.core.llm import LlmError, LlmLedger
 from jobagent.core.models import Company, NormalizedJob, SearchSpec, Tier
@@ -192,10 +192,6 @@ def format_top(run: RankRun, n: int = TOP_JOBS) -> str:
     return "\n".join(lines)
 
 
-def in_ci() -> bool:
-    return os.environ.get("CI", "").lower() == "true"
-
-
 def format_filter(report: FilterReport, passed_new: Counter[str]) -> str:
     """Counts only: safe for public logs."""
     rows = [
@@ -279,6 +275,18 @@ def _with(output: RunOutput, **changes: Any) -> RunOutput:
     return replace(output, **changes)
 
 
+QUIET_LOGGERS = ("httpx", "openai")
+
+
+def configure_logging() -> None:
+    """INFO for our own counts-only lines. httpx: one INFO line per request floods public logs.
+    openai: its DEBUG lines carry whole requests (profile, job text); pinned to WARNING even when
+    OPENAI_LOG=debug is set, since the SDK reads that at import time."""
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    for name in QUIET_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parse_args(argv)
     settings = Settings()
@@ -302,8 +310,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         companies = [c for c in companies if c.slug in args.company]
 
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx").setLevel(logging.WARNING)  # one INFO line per request floods public logs
+    configure_logging()
     engine = make_engine(settings.require("database_url"))
     digest_lines: list[str] = []
     digest_code = 0

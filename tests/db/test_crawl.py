@@ -176,7 +176,7 @@ async def test_one_failing_source_never_stops_the_others(session: Session, http:
     assert messages == [
         "BlockedError: 403 from x",
         "FetchError: retries exhausted",
-        "RuntimeError: adapter bug",
+        "RuntimeError",  # the type only: a message could quote job data
         "TimeoutError: source took too long",
     ]
     assert len(result.new_job_ids) == 4  # 3 good + 1 flaky

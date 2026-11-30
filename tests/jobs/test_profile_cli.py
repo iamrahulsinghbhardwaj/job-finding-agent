@@ -133,3 +133,22 @@ def test_overrides_link_is_optional(
             monkeypatch.setenv(name, value)
     assert main([]) == 2
     assert capsys.readouterr().err.strip() == "Missing in .env: DATABASE_URL"
+
+
+def test_show_refuses_to_run_in_ci(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://u:p@localhost:1/db")
+    assert main(["--show"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "jobagent.jobs.profile --show prints private details" in captured.err
+
+
+def test_sync_is_not_refused_in_ci(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CI", "true")
+    assert main([]) == 2  # stops on missing settings, not on CI: syncing prints counts only
+    assert "Missing in .env" in capsys.readouterr().err

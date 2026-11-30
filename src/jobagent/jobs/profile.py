@@ -2,8 +2,8 @@
 
 Without flags: download the CV, rebuild the profile if the CV (or model, or prompt) changed, print
 the version and the LLM cost. `--show` prints the resolved profile JSON (years up to today, the
-overrides file merged in). It is derived from your private CV, so run it in your own terminal
-only, never in CI (Actions logs are public).
+overrides file merged in). It is derived from your private CV, so it refuses to run in CI
+(Actions logs are public).
 """
 
 import argparse
@@ -16,6 +16,7 @@ from collections.abc import Sequence
 from openai import AsyncOpenAI
 from sqlalchemy.orm import Session
 
+from jobagent.core.ci import refuse_in_ci
 from jobagent.core.http import FetchError, PoliteClient
 from jobagent.core.llm import LlmError, LlmLedger
 from jobagent.core.settings import Settings
@@ -88,6 +89,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--show", action="store_true", help="print the stored profile JSON (local only)")
     args = parser.parse_args(argv)
+    if args.show and refuse_in_ci("jobagent.jobs.profile --show"):
+        return 2
 
     settings = Settings()
     needed = ("database_url",) if args.show else SYNC_SETTINGS
