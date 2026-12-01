@@ -99,7 +99,7 @@ Three workflows in `.github/workflows/`:
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `run.yml` | 08:00 and 18:00 IST, or by hand | migrate the DB, then crawl, filter, rank and email the digest |
+| `run.yml` | 06:47 and 17:47 IST (best-effort, see below), or by hand | migrate the DB, then crawl, filter, rank and email the digest |
 | `ci.yml` | every push to `main` and every pull request | ruff, pyright, pytest (database tests skip) |
 | `keepalive.yml` | weekly | re-enables the scheduled workflows so GitHub does not pause them after 60 days |
 
@@ -109,6 +109,11 @@ Three workflows in `.github/workflows/`:
 
 **Variables** (same page, *Variables* tab; not secret): `RANK_MODEL`, `PROFILE_MODEL`; optional:
 `RANK_TOKEN_BUDGET`; and `JOBAGENT_ENABLED`.
+
+**Schedule.** `17 1,12 * * *` UTC = 06:47 and 17:47 IST. GitHub's scheduled runs are best-effort:
+they can start hours late or be dropped when GitHub is busy. The odd minute avoids the busiest
+moments, and the early times mean a late run still lands before the digest is read. A dropped run
+loses nothing: the next run emails everything new since the last one.
 
 **Switching it on.** Scheduled runs do nothing until the variable `JOBAGENT_ENABLED` is `true`.
 Set it only after the first digest has been checked by hand (see "Gmail setup"): the first send
@@ -130,7 +135,8 @@ URL) and `GMAIL_REFRESH_TOKEN` (if revoked, run `scripts/gmail_auth.py` again).
 **Dead-man's switch (optional).** Catches what failure emails cannot: a schedule that stopped, or a
 run that never started.
 1. At healthchecks.io (free plan), create a check. Set **Period 1 day** and **Grace 2 hours**:
-   no ping for 26 h, and it emails you.
+   no ping for 26 h, and it emails you. With two runs a day, one dropped run stays quiet; two in
+   a row (or a broken schedule) alerts.
 2. Copy its ping URL into the secret `HEALTHCHECK_URL`.
 3. Every successful *sending* run pings it at the very end (dry runs do not, so a dry run can
    never hide stopped sends). A failed ping never fails the run.

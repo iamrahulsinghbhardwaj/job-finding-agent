@@ -71,3 +71,14 @@ def test_final_ping_only_after_a_successful_send(
     result = final_ping(code, dry_run=dry_run, settings=Settings())
     assert (calls == [URL]) is pinged
     assert (result is True) is pinged
+
+
+def test_manual_run_gets_an_empty_url_and_never_pings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """run.yml passes HEALTHCHECK_URL="" on workflow_dispatch: a manual send must not ping."""
+    calls: list[str] = []
+    monkeypatch.setattr("jobagent.core.healthcheck.ping", lambda u, **_: calls.append(u) or True)
+    monkeypatch.setenv("HEALTHCHECK_URL", "")
+    settings = Settings()
+    assert settings.healthcheck_url is None
+    assert final_ping(0, dry_run=False, settings=settings) is None
+    assert calls == []

@@ -89,6 +89,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [x] Run summary: include `NormalizeStats.as_counts()` per source in `Run.per_source_counts` (unknown-location share, target < 5%)
 - [ ] Send via Gmail; idempotent via `Run.emailed_job_ids`; no email when nothing is new
 - [ ] **Gate:** 7 consecutive scheduled runs, 0 duplicate emails
+- [ ] Schedule check, 7 days after the 06:47/17:47 IST cron went live: count dropped and late runs (Actions history). If more than one drop per week, evaluate an Azure timer (Functions timer trigger) that starts `run.yml` via `workflow_dispatch`, with its GitHub token in Azure Key Vault
 
 ## Phase 2 · Startups (weeks 4–5)
 

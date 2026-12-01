@@ -24,7 +24,7 @@ A twice-daily system that finds new roles and startup targets that match my prof
 
 **Functional**
 
-1. Crawl jobs from all registered companies at 08:00 and 18:00 IST (every tier on the same schedule)
+1. Crawl jobs from all registered companies twice a day (06:47 and 17:47 IST) (every tier on the same schedule)
 2. Keep only jobs first seen in this run that pass the tier's location, title and experience rules
 3. Score each surviving job against my CV (score 0–100, fit label, one-line reason)
 4. Track Tier 1 startups as companies, with or without openings, and detect fresh signals (funding, new batch, launch, first engineering post)
@@ -94,7 +94,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["1 · Cron fires<br/><small>08:00 + 18:00 IST</small>"] --> B["2 · Read reply commands<br/><small>Update outreach + weights</small>"]
+    A["1 · Cron fires<br/><small>06:47 + 17:47 IST</small>"] --> B["2 · Read reply commands<br/><small>Update outreach + weights</small>"]
     B --> C["3 · Fan out per source<br/><small>Newest first, stop at seen job</small>"]
     C -. source broken .-> X["Discovery agent<br/><small>Fixes feed</small>"]
     C --> D["4 · Normalize + dedupe<br/><small>Keep jobs first seen this run</small>"]
@@ -259,7 +259,7 @@ Python, free tiers only, public repo. At this scale one async process per run re
 
 | Concern | Choice | Why |
 | --- | --- | --- |
-| Scheduler | GitHub Actions cron (`30 2,12 * * *` UTC = 08:00 and 18:00 IST) | Free for public repos; no server |
+| Scheduler | GitHub Actions cron (`17 1,12 * * *` UTC = 06:47 and 17:47 IST) | Free for public repos; no server. Schedules are best-effort (runs can start hours late or be dropped), so the times are early on purpose and at an odd minute; a 26 h dead-man's switch (healthchecks.io) catches a stopped schedule |
 | Fan-out | `asyncio` tasks, one per source, per-domain semaphores, retry with backoff | Enough for ~2,000 requests per run in one job |
 | HTTP | `httpx` (async) | Timeouts, HTTP/2, easy to record for tests |
 | Browser | Playwright for Python, only for discovery and JS-only sites | Installed only in the discovery workflow |

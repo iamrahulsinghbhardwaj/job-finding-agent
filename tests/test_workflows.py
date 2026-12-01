@@ -12,6 +12,7 @@ from jobagent.core.settings import Settings
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 NOT_SECRET = {"RANK_MODEL", "PROFILE_MODEL", "RANK_TOKEN_BUDGET"}  # repo variables, not secrets
+SCHEDULE_ONLY = {"HEALTHCHECK_URL"}  # passed only on scheduled runs (see run.yml)
 
 
 def load(name: str) -> dict[Any, Any]:
@@ -36,8 +37,11 @@ def test_the_three_workflows_exist() -> None:
 # --- run.yml -----------------------------------------------------------------------------------
 
 
-def test_run_schedule_is_08_and_18_ist() -> None:
-    assert triggers(load("run.yml"))["schedule"] == [{"cron": "30 2,12 * * *"}]
+def test_run_schedule_is_0647_and_1747_ist_at_an_odd_minute() -> None:
+    [schedule] = triggers(load("run.yml"))["schedule"]
+    assert schedule == {"cron": "17 1,12 * * *"}  # 01:17 and 12:17 UTC = 06:47 and 17:47 IST
+    minute = int(schedule["cron"].split()[0])
+    assert minute not in (0, 30)  # GitHub's busiest moments: more delays and dropped runs
 
 
 def test_manual_mode_defaults_to_dry_run() -> None:
@@ -78,9 +82,14 @@ def test_every_setting_is_wired_into_the_run() -> None:
     env = load("run.yml")["jobs"]["run"]["env"]
     names = {name.upper() for name in Settings.model_fields}
     assert names <= set(env), f"not passed to the run: {sorted(names - set(env))}"
-    for name in names:
+    for name in names - SCHEDULE_ONLY:
         source = "vars" if name in NOT_SECRET else "secrets"
         assert env[name] == f"${{{{ {source}.{name} }}}}"
+
+
+def test_healthcheck_url_reaches_scheduled_runs_only() -> None:
+    env = load("run.yml")["jobs"]["run"]["env"]
+    assert env["HEALTHCHECK_URL"] == "${{ github.event_name == 'schedule' && secrets.HEALTHCHECK_URL || '' }}"
 
 
 def test_no_artifact_upload_in_the_run() -> None:
