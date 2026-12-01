@@ -24,7 +24,7 @@ A twice-daily system that finds new roles and startup targets that match my prof
 
 **Functional**
 
-1. Crawl jobs from all registered companies at 08:00 and 18:00 IST (Other tier once a day)
+1. Crawl jobs from all registered companies at 08:00 and 18:00 IST (every tier on the same schedule)
 2. Keep only jobs first seen in this run that pass the tier's location, title and experience rules
 3. Score each surviving job against my CV (score 0–100, fit label, one-line reason)
 4. Track Tier 1 startups as companies, with or without openings, and detect fresh signals (funding, new batch, launch, first engineering post)
@@ -49,7 +49,7 @@ A twice-daily system that finds new roles and startup targets that match my prof
 | --- | --- | --- | --- |
 | Tier 1 | ~50 | ~100 (1–2 each, stop at first seen job) | 10–40 |
 | Tier 1 Startups | 500–1,500 tracked | ~1,500 (one per job board) | 20–60 |
-| Other | 200–500 | ~500, once a day | 20–50 |
+| Other (only if triggered, §4) | 15–20 | a few (job-alert emails first) | a handful |
 
 LLM calls per run: about 50–150 after rule filters, plus 3–5 research briefs.
 
@@ -123,13 +123,15 @@ Precedence when lists overlap: **Tier 1 list → Tier 1 Startup list → Other.*
 | --- | --- | --- | --- | --- | --- |
 | Tier 1 | Hand-curated list of ~50 (FAANG+, big tech, infra, fintech, security, AI labs, Indian top product) | Jobs | India + Europe hubs: Dublin, London, Amsterdam, Berlin, Zurich, Warsaw, Stockholm, Copenhagen | Label only | 2x/day |
 | Tier 1 Startups | YC directory (hiring, recent batches, 10–500 people, active) + top VC portfolios (a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed) | Companies, with jobs attached | Anywhere | No filter; label only | 2x/day |
-| Other | Fortune 500 with India engineering centres + remaining discovered startups | Jobs | India | n/a | 1x/day |
+| Other | Not crawled by default. Only if triggered (below): 15–20 hand-picked India tech centres | Jobs | India | n/a | 2x/day |
 
 - **Title keywords (all tiers):** SDE2, Senior, Backend, Platform, Distributed Systems, AI Engineer
 - **Experience:** roles asking 4+ years are the target; Tier 1 roles asking more than 6 are dropped
 - **Startups:** founding-engineer roles included; contract and contract-to-hire roles excluded
 - Companies with large US engineering offices carry `us_transfer_path = true` and rank slightly higher (L-1 transfer route after a year)
 - New companies found by the agent get a suggested tier and sit in an **Unreviewed** bucket until I confirm
+- **Other is India only, by design.** A company worth moving to Europe for is promoted to Tier 1: use the tier, not the location filter
+- **Other is conditional.** There is no Fortune 500 crawl. The Other tier (and its digest section) is added only if Tier 1 + Tier 1 Startups yield fewer than 5 High India roles a week, averaged over 4 weeks. Then: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`), read via job-alert emails first (the Brick 21 parser); a Workday adapter only if several of them have no alerts
 
 ---
 
@@ -206,7 +208,7 @@ One HTML email per run, ordered by how hard each role is to get and how much it 
 | 2 | Tier 1 — Europe | New jobs; star on US-transfer-path companies | Top 10 |
 | 3 | Tier 1 Startups — Hot signals | Companies with a fresh trigger; draft ready to review | Top 5 |
 | 4 | Tier 1 Startups — Open roles | All regions; visa label on each | Top 15 |
-| 5 | Other — India | New jobs, High only | Top 5 |
+| 5 | Other — India | Only if triggered (§4): new jobs, High only, compact rows below Tier 1 | Top 5 |
 | 6 | Take your shot | 3–5 suggested startups with reason, angle, contact | 5 |
 | 7 | Outreach tracker | Drafts waiting, follow-ups due, replies | n/a |
 | 8 | Unreviewed companies | New companies with a suggested tier | n/a |
@@ -356,7 +358,7 @@ flowchart LR
     P1["<b>Phase 1 · MVP</b><br/>Weeks 2–3<br/>Tier 1 registry, 5 adapters,<br/>filter, rank, email"] -->|"Gate: 7 runs, 0 duplicates"| P2
     P2["<b>Phase 2 · Startups</b><br/>Weeks 4–5<br/>YC + VC lists, signals,<br/>suggestions, drafts"] -->|"Gate: first cold email sent"| P3
     P3["<b>Phase 3 · Agents + hardening</b><br/>Weeks 6–8<br/>Discovery, self-heal, Google,<br/>Apple, Uber, Meta alerts"] -->|"Gate: 1 source auto-repaired"| V2
-    V2["<b>v2</b><br/>Other tier, learned weights,<br/>tracker sheet, write-up"]
+    V2["<b>v2</b><br/>Learned weights, tracker sheet,<br/>write-up; Other only if triggered"]
 ```
 
 Detailed tasks: [TODO.md](../TODO.md).
@@ -380,3 +382,7 @@ Detailed tasks: [TODO.md](../TODO.md).
 | Profile | CV is the source of truth for ranking |
 | Inbox | Same Gmail for digest and drafts |
 | Priority | This is the one active project |
+| Other tier (1 Dec 2026) | India only; a company worth moving to Europe for is promoted to Tier 1 (use the tier, not the location filter). The Fortune 500 crawl is dropped |
+| Other — India section (1 Dec 2026) | Not built. Added only if Tier 1 + Tier 1 Startups yield < 5 High India roles/week over 4 weeks; then High only, at most 5, compact rows below Tier 1 |
+| Other sources (1 Dec 2026) | If triggered: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`), via job-alert emails first (Brick 21 parser); a Workday adapter only if several have no alerts |
+| Other cadence (1 Dec 2026) | Twice a day, same schedule as Tier 1 |
