@@ -36,12 +36,13 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [x] Alembic migrations: Company, Source, Job, Ranking, Run
 - [ ] OpenAI key as `OPENAI_API_KEY` secret + monthly budget cap in the OpenAI dashboard
 - [ ] Gmail API OAuth (send, compose drafts, read) → `GMAIL_TOKEN` secret
-- [x] `.github/workflows/run.yml`: cron `30 2,12 * * *` + `workflow_dispatch` (mode: dry-run | send, default dry-run)
-  - gated on repo variable `JOBAGENT_ENABLED=true`; one run at a time, never cancelled mid-send; 20 min timeout
+- [x] `.github/workflows/run.yml`: `workflow_dispatch` only, no cron (mode: dry-run | send, default dry-run;
+  trigger: manual | timer, default manual)
+  - timer runs gated on repo variable `JOBAGENT_ENABLED=true`; one run at a time, never cancelled mid-send; 20 min timeout
   - [ ] Add the secrets and variables (README "Running it"); set `JOBAGENT_ENABLED` after the first digest is checked
 - [x] `.github/workflows/ci.yml`: ruff, pyright, pytest on pushes to main and pull requests
-- [x] `.github/workflows/keepalive.yml`: weekly, re-enables the scheduled workflows via the API
-  - [ ] Confirm after ~60 days that the schedule was not paused (GitHub does not document that re-enabling resets the timer)
+- [x] Scheduler: Azure Logic App, the only automatic trigger, dispatches `run.yml` at 06:47 and 17:47 IST with
+  `trigger=timer`; GitHub token in Azure Key Vault, read with the Logic App's managed identity (README "Scheduling")
 - [x] `.github/dependabot.yml`: weekly updates for actions (SHA-pinned) and uv
 - [x] Logging rule: counts only, never job data, CV or email content (Actions logs are public); SQL parameters hidden
 - [x] Optional dead-man's switch: `HEALTHCHECK_URL` pinged after each successful sending run
@@ -88,7 +89,9 @@ Design: [docs/HLD.md](docs/HLD.md)
   - [ ] Gmail clips HTML over ~102 KB: the first (backlog) digest is ~129 KB, half of it inline styles
 - [x] Run summary: include `NormalizeStats.as_counts()` per source in `Run.per_source_counts` (unknown-location share, target < 5%)
 - [ ] Send via Gmail; idempotent via `Run.emailed_job_ids`; no email when nothing is new
-- [ ] **Gate:** 7 consecutive scheduled runs, 0 duplicate emails
+- [ ] **Gate:** 7 consecutive scheduled runs, 0 duplicate emails. Scheduled = Logic App timer runs
+  (`trigger=timer`); manual runs do not count. 2 of 7 as of 3 Dec 2026 (both from the old GitHub cron)
+- [ ] Renew the GitHub dispatch token before expiry (Dec 2027)
 
 ## Phase 2 · Startups (weeks 4–5)
 
@@ -122,7 +125,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 
 ## v2
 
-- [ ] Other tier: Fortune 500 India engineering centres + remaining startups, once a day
+- [ ] 4-week Other check (starts once the Tier 1 list and Tier 1 Startups are live): count High India roles per week from Tier 1 + Tier 1 Startups. If the 4-week average is < 5/week, add the Other tier: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`) via job-alert emails (Brick 21 parser; Workday adapter only if several have no alerts), and an "Other — India" digest section (High only, at most 5, compact rows below Tier 1, twice a day). Otherwise, no Other tier
 - [ ] Learned preference weights from replies
 - [ ] Tracker sheet export (Company + Outreach)
 - [ ] Unreviewed companies: confirm tier by reply
