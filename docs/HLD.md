@@ -62,7 +62,7 @@ A deterministic pipeline, with LLM agents only at three decision points (purple)
 ```mermaid
 flowchart TD
     REG["Company registry<br/><small>~50 Tier 1, YC, VC lists</small>"] --> SCH["GitHub Actions run + fan-out<br/><small>One job, asyncio</small>"]
-    TIMER["Azure Logic App<br/><small>06:47 + 17:47 IST, workflow_dispatch</small>"] -- triggers --> SCH
+    TIMER["Azure Logic App<br/><small>06:47 + 17:47 IST</small>"] -- workflow_dispatch --> SCH
     CRON["GitHub cron<br/><small>Backup trigger</small>"] -. backup .-> SCH
     DISC["Discovery agent<br/><small>Finds and repairs feeds</small>"] -- saves configs --> REG
 
