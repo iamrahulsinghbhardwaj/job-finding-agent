@@ -12,7 +12,7 @@ from jobagent.core.settings import Settings
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 NOT_SECRET = {"RANK_MODEL", "PROFILE_MODEL", "RANK_TOKEN_BUDGET"}  # repo variables, not secrets
-SCHEDULE_ONLY = {"HEALTHCHECK_URL"}  # passed only on scheduled runs (see run.yml)
+AUTOMATIC_ONLY = {"HEALTHCHECK_URL"}  # passed only on cron and Logic App (trigger=timer) runs
 
 
 def load(name: str) -> dict[Any, Any]:
@@ -51,6 +51,13 @@ def test_manual_mode_defaults_to_dry_run() -> None:
     assert mode["default"] == "dry-run"
 
 
+def test_trigger_input_tells_the_logic_app_timer_from_a_manual_run() -> None:
+    trigger = triggers(load("run.yml"))["workflow_dispatch"]["inputs"]["trigger"]
+    assert trigger["type"] == "choice"
+    assert trigger["options"] == ["manual", "timer"]
+    assert trigger["default"] == "manual"  # a run by hand from the Actions page is manual
+
+
 def test_scheduled_runs_send_and_manual_runs_use_the_input() -> None:
     env = load("run.yml")["jobs"]["run"]["env"]
     assert env["MODE"] == "${{ github.event_name == 'schedule' && 'send' || inputs.mode }}"
@@ -60,9 +67,12 @@ def test_scheduled_runs_send_and_manual_runs_use_the_input() -> None:
     assert "jobagent.jobs.run --dry-run" in script.split("else", 1)[1]  # anything but "send" is a dry run
 
 
-def test_schedule_is_gated_on_jobagent_enabled() -> None:
+def test_cron_and_timer_runs_are_gated_on_jobagent_enabled() -> None:
     job = load("run.yml")["jobs"]["run"]
-    assert job["if"] == "github.event_name == 'workflow_dispatch' || vars.JOBAGENT_ENABLED == 'true'"
+    assert job["if"] == (
+        "(github.event_name == 'workflow_dispatch' && inputs.trigger != 'timer')"
+        " || vars.JOBAGENT_ENABLED == 'true'"
+    )  # only manual dispatches bypass the switch; JOBAGENT_ENABLED=false stops cron and timer alike
 
 
 def test_runs_never_overlap_and_are_never_cancelled_mid_send() -> None:
@@ -82,14 +92,16 @@ def test_every_setting_is_wired_into_the_run() -> None:
     env = load("run.yml")["jobs"]["run"]["env"]
     names = {name.upper() for name in Settings.model_fields}
     assert names <= set(env), f"not passed to the run: {sorted(names - set(env))}"
-    for name in names - SCHEDULE_ONLY:
+    for name in names - AUTOMATIC_ONLY:
         source = "vars" if name in NOT_SECRET else "secrets"
         assert env[name] == f"${{{{ {source}.{name} }}}}"
 
 
-def test_healthcheck_url_reaches_scheduled_runs_only() -> None:
+def test_healthcheck_url_reaches_cron_and_timer_runs_only() -> None:
     env = load("run.yml")["jobs"]["run"]["env"]
-    assert env["HEALTHCHECK_URL"] == "${{ github.event_name == 'schedule' && secrets.HEALTHCHECK_URL || '' }}"
+    condition = "(github.event_name == 'schedule' || inputs.trigger == 'timer')"
+    assert env["HEALTHCHECK_URL"] == f"${{{{ {condition} && secrets.HEALTHCHECK_URL || '' }}}}"
+    assert "manual" not in condition  # trigger defaults to manual: a run by hand gets "" and never pings
 
 
 def test_no_artifact_upload_in_the_run() -> None:

@@ -61,7 +61,9 @@ A deterministic pipeline, with LLM agents only at three decision points (purple)
 
 ```mermaid
 flowchart TD
-    REG["Company registry<br/><small>~50 Tier 1, YC, VC lists</small>"] --> SCH["Scheduler + fan-out<br/><small>GitHub Actions cron, asyncio</small>"]
+    REG["Company registry<br/><small>~50 Tier 1, YC, VC lists</small>"] --> SCH["GitHub Actions run + fan-out<br/><small>One job, asyncio</small>"]
+    TIMER["Azure Logic App<br/><small>06:47 + 17:47 IST, workflow_dispatch</small>"] -- triggers --> SCH
+    CRON["GitHub cron<br/><small>Backup trigger</small>"] -. backup .-> SCH
     DISC["Discovery agent<br/><small>Finds and repairs feeds</small>"] -- saves configs --> REG
 
     SCH --> PA["Platform adapters<br/><small>Greenhouse, Lever, Ashby, Eightfold</small>"]
@@ -94,7 +96,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["1 · Cron fires<br/><small>06:47 + 17:47 IST</small>"] --> B["2 · Read reply commands<br/><small>Update outreach + weights</small>"]
+    A["1 · Timer fires<br/><small>06:47 + 17:47 IST, cron as backup</small>"] --> B["2 · Read reply commands<br/><small>Update outreach + weights</small>"]
     B --> C["3 · Fan out per source<br/><small>Newest first, stop at seen job</small>"]
     C -. source broken .-> X["Discovery agent<br/><small>Fixes feed</small>"]
     C --> D["4 · Normalize + dedupe<br/><small>Keep jobs first seen this run</small>"]
@@ -259,7 +261,7 @@ Python, free tiers only, public repo. At this scale one async process per run re
 
 | Concern | Choice | Why |
 | --- | --- | --- |
-| Scheduler | GitHub Actions cron (`17 1,12 * * *` UTC = 06:47 and 17:47 IST) | Free for public repos; no server. Schedules are best-effort (runs can start hours late or be dropped), so the times are early on purpose and at an odd minute; a 26 h dead-man's switch (healthchecks.io) catches a stopped schedule |
+| Scheduler | Azure Logic App (Consumption) timer, 06:47 and 17:47 IST, calling GitHub's `workflow_dispatch` API (primary); GitHub Actions cron `17 1,12 * * *` UTC, same times (backup) | Trigger is decoupled from execution: GitHub Actions still runs the job, but GitHub's cron is best-effort (in practice runs started up to 10.5 h late, and three slots in a row were dropped). The Logic App fires on time and reads a repo-scoped GitHub token from Key Vault with its managed identity. Send-once delivery makes a second trigger harmless; a 26 h dead-man's switch (healthchecks.io) catches both triggers failing |
 | Fan-out | `asyncio` tasks, one per source, per-domain semaphores, retry with backoff | Enough for ~2,000 requests per run in one job |
 | HTTP | `httpx` (async) | Timeouts, HTTP/2, easy to record for tests |
 | Browser | Playwright for Python, only for discovery and JS-only sites | Installed only in the discovery workflow |
@@ -307,6 +309,7 @@ The main failure mode is silent: a source quietly returns zero jobs because the 
 | Bad LLM output | JSON schema validation | Retry once, else fall back to rule score |
 | Whole run fails | No Run row by 09:00 / 19:00 IST | Alert email |
 | Schedule paused | No run for 24 h | Keep-alive workflow; alert |
+| Trigger misfire (late or dropped trigger) | Health check: no automatic sending run for 26 h | Redundant triggers: Logic App timer (primary) + GitHub cron (backup); send-once makes the extra run harmless |
 
 **Metrics per run:** jobs fetched, new, filtered, ranked, emailed per source; agent invocations and outcomes; cost in USD.
 
@@ -386,3 +389,4 @@ Detailed tasks: [TODO.md](../TODO.md).
 | Other — India section (1 Dec 2026) | Not built. Added only if Tier 1 + Tier 1 Startups yield < 5 High India roles/week over 4 weeks; then High only, at most 5, compact rows below Tier 1 |
 | Other sources (1 Dec 2026) | If triggered: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`), via job-alert emails first (Brick 21 parser); a Workday adapter only if several have no alerts |
 | Other cadence (1 Dec 2026) | Twice a day, same schedule as Tier 1 |
+| Scheduler (3 Dec 2026) | Azure Logic App triggers GitHub Actions via workflow_dispatch; GitHub cron is backup. Final. |
