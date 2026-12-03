@@ -15,7 +15,9 @@ A deterministic pipeline, with LLM agents (purple) only where the next step can'
 
 ```mermaid
 flowchart TD
-    REG["Company registry<br/><small>~50 Tier 1, YC, VC lists</small>"] --> SCH["Scheduler + fan-out<br/><small>GitHub Actions cron, asyncio</small>"]
+    REG["Company registry<br/><small>~50 Tier 1, YC, VC lists</small>"] --> SCH["GitHub Actions run + fan-out<br/><small>One job, asyncio</small>"]
+    TIMER["Azure Logic App<br/><small>06:47 + 17:47 IST</small>"] -- workflow_dispatch --> SCH
+    CRON["GitHub cron<br/><small>Backup trigger</small>"] -. backup .-> SCH
     DISC["Discovery agent<br/><small>Finds and repairs feeds</small>"] -- saves configs --> REG
 
     SCH --> PA["Platform adapters<br/><small>Greenhouse, Lever, Ashby, Eightfold</small>"]
