@@ -99,7 +99,7 @@ Three workflows in `.github/workflows/`:
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `run.yml` | 06:47 and 17:47 IST (best-effort, see below), or by hand | migrate the DB, then crawl, filter, rank and email the digest |
+| `run.yml` | 06:47 and 17:47 IST: an Azure Logic App (primary), GitHub cron (backup); or by hand | migrate the DB, then crawl, filter, rank and email the digest |
 | `ci.yml` | every push to `main` and every pull request | ruff, pyright, pytest (database tests skip) |
 | `keepalive.yml` | weekly | re-enables the scheduled workflows so GitHub does not pause them after 60 days |
 
@@ -110,18 +110,13 @@ Three workflows in `.github/workflows/`:
 **Variables** (same page, *Variables* tab; not secret): `RANK_MODEL`, `PROFILE_MODEL`; optional:
 `RANK_TOKEN_BUDGET`; and `JOBAGENT_ENABLED`.
 
-**Schedule.** `17 1,12 * * *` UTC = 06:47 and 17:47 IST. GitHub's scheduled runs are best-effort:
-they can start hours late or be dropped when GitHub is busy. The odd minute avoids the busiest
-moments, and the early times mean a late run still lands before the digest is read. A dropped run
-loses nothing: the next run emails everything new since the last one.
+**Switching it on.** Automatic runs (the Logic App timer and the cron backup) do nothing until the
+variable `JOBAGENT_ENABLED` is `true`; setting it to `false` stops both. Set it only after the first
+digest has been checked by hand (see "Gmail setup"): the first send emails the whole backlog.
 
-**Switching it on.** Scheduled runs do nothing until the variable `JOBAGENT_ENABLED` is `true`.
-Set it only after the first digest has been checked by hand (see "Gmail setup"): the first send
-emails the whole backlog.
-
-**Running by hand.** *Actions → run → Run workflow*, then pick `mode`:
+**Running by hand.** *Actions → run → Run workflow*, leave `trigger` as `manual`, then pick `mode`:
 - `dry-run` (the default): the full pipeline with counts only; nothing is sent or marked as emailed;
-- `send`: the same as a scheduled run.
+- `send`: the same as an automatic run, except that it never pings the health check.
 
 **What the logs show.** Counts only: jobs per source, filter reasons, ranking tokens and cost, and
 digest line counts. Never titles, reasons, your profile, addresses or URLs. `CI=true` hides the
@@ -138,8 +133,68 @@ run that never started.
    no ping for 26 h, and it emails you. With two runs a day, one dropped run stays quiet; two in
    a row (or a broken schedule) alerts.
 2. Copy its ping URL into the secret `HEALTHCHECK_URL`.
-3. Every successful *sending* run pings it at the very end (dry runs do not, so a dry run can
-   never hide stopped sends). A failed ping never fails the run.
+3. Every successful *automatic* sending run (cron, or the Logic App with `trigger=timer`) pings it
+   at the very end. Dry runs and manual runs do not, so a test by hand can never hide a dead
+   trigger. A failed ping never fails the run.
+
+### Scheduling
+
+The workflow is triggered from outside GitHub; GitHub only executes it.
+
+- **Primary: an Azure Logic App** (Consumption plan) calls GitHub's `workflow_dispatch` API at
+  06:47 and 17:47 IST with `mode=send` and `trigger=timer`.
+- **Backup: GitHub's own cron**, `17 1,12 * * *` UTC (the same times).
+
+**Why.** GitHub's scheduled runs are best-effort: when GitHub is busy they start hours late or are
+dropped without a trace (no failed or skipped run appears). In the first week here, three slots in a
+row were dropped and one run started 10.5 hours late. The Logic App's timer fires on time; the cron
+stays in case the Logic App or its token ever fails.
+
+**Why two triggers are harmless.** Runs never overlap (they queue), and the digest is send-once:
+every emailed job is recorded, so a second run in the same slot finds nothing new and sends no
+email. A backup run that starts hours late can still send a small extra email with jobs that are
+new since the timer's run; never a repeat.
+
+Timer runs count as scheduled runs (for example, for the Phase 1 gate in TODO.md).
+
+**Setup** (once; names below are the ones this README assumes):
+1. **GitHub token.** *Settings → Developer settings → Fine-grained tokens*: repository access
+   *only this repository*; permissions **Actions: Read and write** and **Metadata: Read-only**
+   (added automatically); expiry 1 year.
+2. **Key Vault.** Add the token as a secret named `github-dispatch-token` in your vault.
+3. **Logic App** (Consumption). Turn on its **system-assigned managed identity**, and give that
+   identity the **Key Vault Secrets User** role on the vault.
+4. **Recurrence trigger.** Frequency *Day*, interval 1, time zone *(UTC+05:30) India Standard Time*,
+   at hours **6, 17** and minute **47**.
+5. **Get secret** (Key Vault connector, authenticated with the managed identity): secret
+   `github-dispatch-token`. In its settings turn on **Secure outputs**.
+6. **HTTP** action:
+   - Method `POST`, URI
+     `https://api.github.com/repos/<owner>/<repo>/actions/workflows/run.yml/dispatches`
+   - Headers: `Accept: application/vnd.github+json`, `Authorization: Bearer <the secret's value>`
+     (dynamic content from step 5), `X-GitHub-Api-Version: 2022-11-28`, `User-Agent: job-digest-timer`
+     (GitHub rejects requests without one).
+   - Body: `{"ref": "main", "inputs": {"mode": "send", "trigger": "timer"}}`
+   - Settings: **Secure inputs** and **Secure outputs** on (so the run history never shows the
+     token); **Allow chunking** off.
+   - Success is `204 No Content`.
+
+**Troubleshooting** (by the HTTP action's status in the Logic App run history):
+
+| Status | Meaning | Fix |
+| --- | --- | --- |
+| 401 | Token wrong, expired or revoked | Regenerate it and add it as a new version of the Key Vault secret |
+| 403 | Token lacks *Actions: Read and write*, or the `User-Agent` header is missing | Fix the token's permissions or add the header |
+| 404 | Token not scoped to this repository (GitHub answers 404, not 403), or a wrong owner/repo/workflow in the URI | Give the token access to this repository; check the URI |
+| 422 | An input `run.yml` does not declare (for example `trigger` before it existed), or a bad `ref` | Match the body's inputs to `run.yml` on `main` |
+
+If the Get secret step fails instead, check the identity's role on the vault.
+
+**Token renewal.** The token expires after a year (December 2027; GitHub emails a reminder before).
+Before then, regenerate it (or create a new one with the same settings) and add it as a **new
+version** of the `github-dispatch-token` secret. The Logic App reads the latest version, so nothing
+else changes. If it lapses, the cron backup keeps runs going, so the health check may stay quiet:
+the 401s in the Logic App's run history and GitHub's expiry email are the signals.
 
 ## Ranking evals
 
