@@ -164,13 +164,13 @@ the scheduled runs (for example, for the Phase 1 gate in TODO.md).
 1. **GitHub token.** *Settings → Developer settings → Fine-grained tokens*: repository access
    *only this repository*; permissions **Actions: Read and write** and **Metadata: Read-only**
    (added automatically); expiry 1 year.
-2. **Key Vault.** Add the token as a secret named `github-dispatch-token` in your vault.
+2. **Key Vault.** Add the token as a secret in your vault (any name you choose; it is not recorded here).
 3. **Logic App** (Consumption). Turn on its **system-assigned managed identity**, and give that
    identity the **Key Vault Secrets User** role on the vault.
 4. **Recurrence trigger.** Frequency *Day*, interval 1, time zone *(UTC+05:30) India Standard Time*,
    at hours **6, 17** and minute **47**.
-5. **Get secret** (Key Vault connector, authenticated with the managed identity): secret
-   `github-dispatch-token`. In its settings turn on **Secure outputs**.
+5. **Get secret** (Key Vault connector, authenticated with the managed identity): the secret from
+   step 2. In its settings turn on **Secure outputs**.
 6. **HTTP** action:
    - Method `POST`, URI
      `https://api.github.com/repos/<owner>/<repo>/actions/workflows/run.yml/dispatches`
@@ -195,7 +195,7 @@ If the Get secret step fails instead, check the identity's role on the vault.
 
 **Token renewal.** The token expires after a year (December 2027; GitHub emails a reminder before).
 Before then, regenerate it (or create a new one with the same settings) and add it as a **new
-version** of the `github-dispatch-token` secret. The Logic App reads the latest version, so nothing
+version** of the same Key Vault secret. The Logic App reads the latest version, so nothing
 else changes. If it lapses, every timer call fails with 401: the Azure Monitor alert fires at once,
 and the health check after 26 h.
 
