@@ -47,7 +47,12 @@ class Base(DeclarativeBase):
 
 
 class Company(Base):
+    """review_status: "confirmed" (in companies.yaml, or found in the YC directory) or "unreviewed"
+    (found elsewhere; tier is only a suggestion until I confirm it). Unreviewed companies appear
+    only in the digest's Unreviewed section, never among jobs or suggestions."""
+
     __tablename__ = "company"
+    __table_args__ = (CheckConstraint("review_status IN ('unreviewed', 'confirmed')", name="review_status"),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(100), unique=True)
@@ -61,6 +66,10 @@ class Company(Base):
     last_round_date: Mapped[date | None] = mapped_column(Date)
     team_size: Mapped[int | None]
     review_status: Mapped[str] = mapped_column(String(20), server_default=text("'confirmed'"))
+    website: Mapped[str | None] = mapped_column(Text)
+    one_liner: Mapped[str | None] = mapped_column(Text)
+    hq_location: Mapped[str | None] = mapped_column(String(200))
+    niche: Mapped[str | None] = mapped_column(String(100))  # short label, e.g. "payments infra"
 
 
 class Source(Base):
@@ -219,3 +228,89 @@ class EvalResult(Base):
     rejected_labelled: Mapped[int]  # labelled jobs the filter rejects
     rejected_would_apply: Mapped[int]
     cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(10, 4))
+
+
+class Signal(Base):
+    """Something that happened at a company (HLD §6): drives Hot signals and suggestions.
+    dedupe_key identifies the event per kind (db/signals.dedupe_key), so re-reading a source
+    never stores the same signal twice."""
+
+    __tablename__ = "signal"
+    __table_args__ = (
+        UniqueConstraint("company_id", "kind", "dedupe_key"),
+        CheckConstraint(
+            "kind IN ('new_batch', 'first_eng_post', 'team_growth', 'new_role', 'funding', 'launch')",
+            name="kind",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("company.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(20))
+    occurred_at: Mapped[datetime]
+    detail: Mapped[str | None] = mapped_column(Text)
+    url: Mapped[str | None] = mapped_column(Text)
+    dedupe_key: Mapped[str] = mapped_column(String(300))
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Outreach(Base):
+    """One cold-outreach thread per company. The system only ever creates drafts; "sent" means I
+    sent it myself. At most one open (not closed) row per company, enforced by a partial unique
+    index. drafted_at / followed_up_at record when each draft was made (the daily draft cap)."""
+
+    __tablename__ = "outreach"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('suggested', 'drafted', 'sent', 'followed_up', 'replied', 'closed')", name="status"
+        ),
+        Index(
+            "uq_outreach_open_company",
+            "company_id",
+            unique=True,
+            postgresql_where=text("status <> 'closed'"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("company.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(20))
+    gmail_draft_id: Mapped[str | None] = mapped_column(String(100))
+    brief_json: Mapped[Json | None]
+    drafted_at: Mapped[datetime | None]
+    followed_up_at: Mapped[datetime | None]
+    last_action_at: Mapped[datetime]
+    cool_off_until: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class Command(Base):
+    """A reply command from my inbox ("draft 3", "skip 4 stack"). gmail_message_id is unique, so a
+    reply is applied at most once. raw_text is my own text: never logged."""
+
+    __tablename__ = "command"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    gmail_message_id: Mapped[str] = mapped_column(String(100), unique=True)
+    raw_text: Mapped[str] = mapped_column(Text)
+    parsed_json: Mapped[Json | None]
+    received_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    applied_at: Mapped[datetime | None]
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class DigestItem(Base):
+    """A numbered line in one run's digest, so "draft 3" in a reply maps back to a job or company.
+    ref_id is a job id or a company id depending on kind (no foreign key: lookups check it exists)."""
+
+    __tablename__ = "digest_item"
+    __table_args__ = (
+        UniqueConstraint("run_id", "number"),
+        CheckConstraint("kind IN ('job', 'company')", name="kind"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[int] = mapped_column(ForeignKey("run.id", ondelete="CASCADE"))
+    number: Mapped[int]
+    kind: Mapped[str] = mapped_column(String(10))
+    ref_id: Mapped[int]

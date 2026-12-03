@@ -1,5 +1,7 @@
 """Checks that need no database."""
 
+import itertools
+
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -40,6 +42,10 @@ def test_tables_and_key_constraints() -> None:
         "cv_profile",
         "eval_label",
         "eval_result",
+        "signal",
+        "outreach",
+        "command",
+        "digest_item",
     }
     assert "uq_job_company_id_source_job_id" in {c.name for c in tables["job"].constraints}  # dedupe key
     assert "uq_ranking_job_id_effective_profile_hash" in {c.name for c in tables["ranking"].constraints}
@@ -55,4 +61,14 @@ def test_jsonb_columns() -> None:
 
 def test_single_migration_head() -> None:
     script = ScriptDirectory.from_config(Config(str(REPO_ROOT / "alembic.ini")))
-    assert script.get_heads() == ["0008"]
+    assert script.get_heads() == ["0009"]
+
+
+def test_migrations_form_one_straight_chain() -> None:
+    """One head, and every revision's parent is the one before it (no forks, no gaps)."""
+    script = ScriptDirectory.from_config(Config(str(REPO_ROOT / "alembic.ini")))
+    assert len(script.get_heads()) == 1
+    chain = list(reversed(list(script.walk_revisions())))
+    assert [r.revision for r in chain] == [f"{i:04d}" for i in range(1, len(chain) + 1)]
+    for previous, current in itertools.pairwise(chain):
+        assert current.down_revision == previous.revision

@@ -184,6 +184,7 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
             Ranking.fit.in_(FITS),
             Job.status == repo.ACTIVE,
             Company.tier == "T1",
+            Company.review_status == "confirmed",  # unreviewed: only in the Unreviewed section
         )
     )
     rows = []
