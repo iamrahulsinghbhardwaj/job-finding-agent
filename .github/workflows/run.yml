@@ -1,16 +1,13 @@
 # The job agent: crawl, filter, rank, digest. Twice a day, plus manual runs.
-# Triggers: an Azure Logic App (primary) dispatches this workflow at 06:47 and 17:47 IST with
-# trigger=timer; GitHub's own cron below is the backup. Send-once makes a second trigger harmless.
+# The only automatic trigger is an Azure Logic App, which dispatches this workflow at 06:47 and
+# 17:47 IST with mode=send, trigger=timer (README "Scheduling"). There is deliberately no `schedule:`
+# trigger: GitHub's cron is best-effort (late or dropped runs), and its runs would ping the health
+# check and so hide a dead Logic App.
 # Logs are public (public repo): the run prints counts only (CI=true hides job data), secrets are
 # masked by GitHub and never echoed, and no artifacts are uploaded (out/digest.html holds job data).
 name: run
 
 on:
-  schedule:
-    # Backup to the Logic App timer (see README "Scheduling"). 06:47 and 17:47 IST (01:17 and 12:17
-    # UTC). GitHub schedules are best-effort: runs can start hours late or be dropped, and the top of
-    # the hour is busiest; hence the odd minute. A late backup run sends only what is still new.
-    - cron: "17 1,12 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -33,15 +30,15 @@ concurrency:
 
 jobs:
   run:
-    # Automatic runs (cron, or the Logic App's trigger=timer) only once the repo variable
-    # JOBAGENT_ENABLED=true, so setting it to false stops both; manual runs always.
-    if: (github.event_name == 'workflow_dispatch' && inputs.trigger != 'timer') || vars.JOBAGENT_ENABLED == 'true'
+    # Timer runs (the Logic App) only once the repo variable JOBAGENT_ENABLED=true, so setting it to
+    # false stops them; manual runs always.
+    if: inputs.trigger != 'timer' || vars.JOBAGENT_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      # Schedule -> send; dispatch (manual or timer) -> the chosen mode (default dry-run; the Logic
-      # App sends mode=send). Read in the shell as $MODE, never interpolated into the command line.
-      MODE: ${{ github.event_name == 'schedule' && 'send' || inputs.mode }}
+      # The chosen mode (default dry-run; the Logic App sends mode=send). Read in the shell as $MODE,
+      # never interpolated into the command line.
+      MODE: ${{ inputs.mode }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       CV_BLOB_SAS_URL: ${{ secrets.CV_BLOB_SAS_URL }}
@@ -50,9 +47,9 @@ jobs:
       GMAIL_CLIENT_SECRET: ${{ secrets.GMAIL_CLIENT_SECRET }}
       GMAIL_REFRESH_TOKEN: ${{ secrets.GMAIL_REFRESH_TOKEN }}
       DIGEST_TO: ${{ secrets.DIGEST_TO }}
-      # Automatic runs only (cron or trigger=timer): a manual run must never ping, or a manual test
-      # could hide a dead trigger. For manual runs this is "", which the settings read as unset.
-      HEALTHCHECK_URL: ${{ (github.event_name == 'schedule' || inputs.trigger == 'timer') && secrets.HEALTHCHECK_URL || '' }}
+      # Timer runs only: a manual run must never ping, or a manual test could hide a dead Logic App.
+      # For manual runs this is "", which the settings read as unset.
+      HEALTHCHECK_URL: ${{ inputs.trigger == 'timer' && secrets.HEALTHCHECK_URL || '' }}
       RANK_MODEL: ${{ vars.RANK_MODEL }}
       PROFILE_MODEL: ${{ vars.PROFILE_MODEL }}
       RANK_TOKEN_BUDGET: ${{ vars.RANK_TOKEN_BUDGET }}

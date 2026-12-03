@@ -1,4 +1,4 @@
-"""The GitHub Actions files, read as YAML: schedule, safety rules, and that every setting is wired."""
+"""The GitHub Actions files, read as YAML: triggers, safety rules, and that every setting is wired."""
 
 import re
 from pathlib import Path
@@ -12,7 +12,7 @@ from jobagent.core.settings import Settings
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 NOT_SECRET = {"RANK_MODEL", "PROFILE_MODEL", "RANK_TOKEN_BUDGET"}  # repo variables, not secrets
-AUTOMATIC_ONLY = {"HEALTHCHECK_URL"}  # passed only on cron and Logic App (trigger=timer) runs
+TIMER_ONLY = {"HEALTHCHECK_URL"}  # passed only on Logic App (trigger=timer) runs
 
 
 def load(name: str) -> dict[Any, Any]:
@@ -30,18 +30,17 @@ def steps(workflow: dict[Any, Any]) -> list[dict[str, Any]]:
 ALL = sorted(p.name for p in WORKFLOWS.glob("*.yml"))
 
 
-def test_the_three_workflows_exist() -> None:
-    assert ALL == ["ci.yml", "keepalive.yml", "run.yml"]
+def test_the_two_workflows_exist() -> None:
+    assert ALL == ["ci.yml", "run.yml"]  # no keepalive: with no scheduled workflow, nothing can be paused
 
 
 # --- run.yml -----------------------------------------------------------------------------------
 
 
-def test_run_schedule_is_0647_and_1747_ist_at_an_odd_minute() -> None:
-    [schedule] = triggers(load("run.yml"))["schedule"]
-    assert schedule == {"cron": "17 1,12 * * *"}  # 01:17 and 12:17 UTC = 06:47 and 17:47 IST
-    minute = int(schedule["cron"].split()[0])
-    assert minute not in (0, 30)  # GitHub's busiest moments: more delays and dropped runs
+def test_run_has_no_github_schedule_only_dispatch() -> None:
+    # The Azure Logic App is the only automatic trigger. A GitHub cron would be late or dropped, and
+    # its runs would ping the health check and hide a dead Logic App.
+    assert set(triggers(load("run.yml"))) == {"workflow_dispatch"}
 
 
 def test_manual_mode_defaults_to_dry_run() -> None:
@@ -58,21 +57,19 @@ def test_trigger_input_tells_the_logic_app_timer_from_a_manual_run() -> None:
     assert trigger["default"] == "manual"  # a run by hand from the Actions page is manual
 
 
-def test_scheduled_runs_send_and_manual_runs_use_the_input() -> None:
+def test_mode_comes_from_the_input() -> None:
     env = load("run.yml")["jobs"]["run"]["env"]
-    assert env["MODE"] == "${{ github.event_name == 'schedule' && 'send' || inputs.mode }}"
+    assert env["MODE"] == "${{ inputs.mode }}"  # the Logic App sends mode=send; by hand defaults to dry-run
     [run_step] = [s for s in steps(load("run.yml")) if s.get("name") == "Run"]
     script = run_step["run"]
     assert '[ "$MODE" = "send" ]' in script
     assert "jobagent.jobs.run --dry-run" in script.split("else", 1)[1]  # anything but "send" is a dry run
 
 
-def test_cron_and_timer_runs_are_gated_on_jobagent_enabled() -> None:
+def test_timer_runs_are_gated_on_jobagent_enabled() -> None:
     job = load("run.yml")["jobs"]["run"]
-    assert job["if"] == (
-        "(github.event_name == 'workflow_dispatch' && inputs.trigger != 'timer')"
-        " || vars.JOBAGENT_ENABLED == 'true'"
-    )  # only manual dispatches bypass the switch; JOBAGENT_ENABLED=false stops cron and timer alike
+    assert job["if"] == "inputs.trigger != 'timer' || vars.JOBAGENT_ENABLED == 'true'"
+    # manual runs always run; JOBAGENT_ENABLED=false stops the Logic App's runs
 
 
 def test_runs_never_overlap_and_are_never_cancelled_mid_send() -> None:
@@ -92,16 +89,17 @@ def test_every_setting_is_wired_into_the_run() -> None:
     env = load("run.yml")["jobs"]["run"]["env"]
     names = {name.upper() for name in Settings.model_fields}
     assert names <= set(env), f"not passed to the run: {sorted(names - set(env))}"
-    for name in names - AUTOMATIC_ONLY:
+    for name in names - TIMER_ONLY:
         source = "vars" if name in NOT_SECRET else "secrets"
         assert env[name] == f"${{{{ {source}.{name} }}}}"
 
 
-def test_healthcheck_url_reaches_cron_and_timer_runs_only() -> None:
+def test_healthcheck_url_reaches_timer_runs_only() -> None:
     env = load("run.yml")["jobs"]["run"]["env"]
-    condition = "(github.event_name == 'schedule' || inputs.trigger == 'timer')"
+    condition = "inputs.trigger == 'timer'"
     assert env["HEALTHCHECK_URL"] == f"${{{{ {condition} && secrets.HEALTHCHECK_URL || '' }}}}"
     assert "manual" not in condition  # trigger defaults to manual: a run by hand gets "" and never pings
+    assert "schedule" not in condition
 
 
 def test_no_artifact_upload_in_the_run() -> None:
@@ -132,19 +130,6 @@ def test_ci_checks_lint_types_and_tests_without_secrets() -> None:
     assert "secrets." not in text  # safe for pull requests from forks; DB tests skip
 
 
-# --- keepalive.yml -----------------------------------------------------------------------------
-
-
-def test_keepalive_is_weekly_and_reenables_both_scheduled_workflows() -> None:
-    workflow = load("keepalive.yml")
-    [schedule] = triggers(workflow)["schedule"]
-    assert schedule["cron"].split()[2:] == ["*", "*", "1"]  # every Monday
-    assert workflow["permissions"] == {"actions": "write"}
-    script = steps(workflow)[0]["run"]
-    assert "for workflow in run.yml keepalive.yml" in script
-    assert "actions/workflows/$workflow/enable" in script
-
-
 # --- rules for every workflow --------------------------------------------------------------------
 
 
@@ -159,7 +144,7 @@ def test_actions_are_pinned_to_full_commit_shas(name: str) -> None:
 def test_permissions_are_explicit_and_minimal(name: str) -> None:
     permissions = load(name)["permissions"]
     assert set(permissions.values()) <= {"read", "write"}
-    assert permissions in ({"contents": "read"}, {"actions": "write"})
+    assert permissions == {"contents": "read"}
 
 
 @pytest.mark.parametrize("name", ALL)
