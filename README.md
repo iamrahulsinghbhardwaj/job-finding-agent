@@ -17,7 +17,6 @@ A deterministic pipeline, with LLM agents (purple) only where the next step can'
 flowchart TD
     REG["Company registry<br/><small>~50 Tier 1, YC, VC lists</small>"] --> SCH["GitHub Actions run + fan-out<br/><small>One job, asyncio</small>"]
     TIMER["Azure Logic App<br/><small>06:47 + 17:47 IST</small>"] -- workflow_dispatch --> SCH
-    CRON["GitHub cron<br/><small>Backup trigger</small>"] -. backup .-> SCH
     DISC["Discovery agent<br/><small>Finds and repairs feeds</small>"] -- saves configs --> REG
 
     SCH --> PA["Platform adapters<br/><small>Greenhouse, Lever, Ashby, Eightfold</small>"]
@@ -56,7 +55,7 @@ flowchart TD
 
 ## Stack
 
-Python 3.12 · httpx · Pydantic · Playwright · PostgreSQL (Neon free tier) · OpenAI API · Gmail API · GitHub Actions (cron). Hosting cost: $0.
+Python 3.12 · httpx · Pydantic · Playwright · PostgreSQL (Neon free tier) · OpenAI API · Gmail API · GitHub Actions, triggered by an Azure Logic App. Hosting cost: ~$0.
 
 ## Milestones
 
@@ -97,13 +96,12 @@ For GitHub Actions, add the same four values (`GMAIL_CLIENT_ID`, `GMAIL_CLIENT_S
 
 ## Running it (GitHub Actions)
 
-Three workflows in `.github/workflows/`:
+Two workflows in `.github/workflows/`:
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `run.yml` | 06:47 and 17:47 IST: an Azure Logic App (primary), GitHub cron (backup); or by hand | migrate the DB, then crawl, filter, rank and email the digest |
+| `run.yml` | 06:47 and 17:47 IST via an Azure Logic App, or by hand | migrate the DB, then crawl, filter, rank and email the digest |
 | `ci.yml` | every push to `main` and every pull request | ruff, pyright, pytest (database tests skip) |
-| `keepalive.yml` | weekly | re-enables the scheduled workflows so GitHub does not pause them after 60 days |
 
 **Secrets** (*Settings → Secrets and variables → Actions → Secrets*):
 `DATABASE_URL`, `OPENAI_API_KEY`, `CV_BLOB_SAS_URL`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`,
@@ -112,13 +110,13 @@ Three workflows in `.github/workflows/`:
 **Variables** (same page, *Variables* tab; not secret): `RANK_MODEL`, `PROFILE_MODEL`; optional:
 `RANK_TOKEN_BUDGET`; and `JOBAGENT_ENABLED`.
 
-**Switching it on.** Automatic runs (the Logic App timer and the cron backup) do nothing until the
-variable `JOBAGENT_ENABLED` is `true`; setting it to `false` stops both. Set it only after the first
-digest has been checked by hand (see "Gmail setup"): the first send emails the whole backlog.
+**Switching it on.** Timer runs (the Logic App) do nothing until the variable `JOBAGENT_ENABLED` is
+`true`; setting it to `false` stops them. Set it only after the first digest has been checked by hand
+(see "Gmail setup"): the first send emails the whole backlog.
 
 **Running by hand.** *Actions → run → Run workflow*, leave `trigger` as `manual`, then pick `mode`:
 - `dry-run` (the default): the full pipeline with counts only; nothing is sent or marked as emailed;
-- `send`: the same as an automatic run, except that it never pings the health check.
+- `send`: the same as a timer run, except that it never pings the health check.
 
 **What the logs show.** Counts only: jobs per source, filter reasons, ranking tokens and cost, and
 digest line counts. Never titles, reasons, your profile, addresses or URLs. `CI=true` hides the
@@ -129,35 +127,38 @@ you (*Settings → Notifications → Actions*). A failed send is retried by the 
 duplicates. Tokens that expire: `CV_BLOB_SAS_URL` (the run warns 14 days ahead; generate a new SAS
 URL) and `GMAIL_REFRESH_TOKEN` (if revoked, run `scripts/gmail_auth.py` again).
 
-**Dead-man's switch (optional).** Catches what failure emails cannot: a schedule that stopped, or a
+**Dead-man's switch (optional).** Catches what failure emails cannot: a trigger that stopped, or a
 run that never started.
 1. At healthchecks.io (free plan), create a check. Set **Period 1 day** and **Grace 2 hours**:
    no ping for 26 h, and it emails you. With two runs a day, one dropped run stays quiet; two in
-   a row (or a broken schedule) alerts.
+   a row (or a broken trigger) alerts.
 2. Copy its ping URL into the secret `HEALTHCHECK_URL`.
-3. Every successful *automatic* sending run (cron, or the Logic App with `trigger=timer`) pings it
-   at the very end. Dry runs and manual runs do not, so a test by hand can never hide a dead
-   trigger. A failed ping never fails the run.
+3. Every successful *timer* sending run (the Logic App, `trigger=timer`) pings it at the very end.
+   Dry runs and manual runs do not, so a test by hand can never hide a dead trigger. A failed ping
+   never fails the run.
 
 ### Scheduling
 
-The workflow is triggered from outside GitHub; GitHub only executes it.
+The workflow is triggered from outside GitHub; GitHub only executes it. The **only automatic
+trigger is an Azure Logic App** (Consumption plan), which calls GitHub's `workflow_dispatch` API at
+06:47 and 17:47 IST with `mode=send` and `trigger=timer`. `run.yml` has no `schedule:` trigger.
 
-- **Primary: an Azure Logic App** (Consumption plan) calls GitHub's `workflow_dispatch` API at
-  06:47 and 17:47 IST with `mode=send` and `trigger=timer`.
-- **Backup: GitHub's own cron**, `17 1,12 * * *` UTC (the same times).
+**Why no GitHub cron.** GitHub's scheduled runs are best-effort: when GitHub is busy they start
+hours late or are dropped without a trace (no failed or skipped run appears). In the first week
+here, three slots in a row were dropped and one run started 10.5 hours late. A cron kept as a
+backup made things worse, not safer: its runs pinged the health check, so a dead Logic App would
+never raise an alert. One trigger, watched properly, is simpler.
 
-**Why.** GitHub's scheduled runs are best-effort: when GitHub is busy they start hours late or are
-dropped without a trace (no failed or skipped run appears). In the first week here, three slots in a
-row were dropped and one run started 10.5 hours late. The Logic App's timer fires on time; the cron
-stays in case the Logic App or its token ever fails.
+A missed slot loses nothing: the next run emails everything new since the last one. Timer runs are
+the scheduled runs (for example, for the Phase 1 gate in TODO.md).
 
-**Why two triggers are harmless.** Runs never overlap (they queue), and the digest is send-once:
-every emailed job is recorded, so a second run in the same slot finds nothing new and sends no
-email. A backup run that starts hours late can still send a small extra email with jobs that are
-new since the timer's run; never a repeat.
-
-Timer runs count as scheduled runs (for example, for the Phase 1 gate in TODO.md).
+**Failure detection.** Three independent signals:
+1. **Azure Monitor alert on failed Logic App runs**: on the Logic App, *Alerts → Create → alert
+   rule*, signal **Runs Failed**, condition greater than 0, with an action group that emails you.
+   Catches a bad token or request (401/403/404/422 below) within minutes.
+2. **healthchecks.io** (the dead-man's switch above): no successful timer run for 26 h. Catches a
+   Logic App that stopped firing at all, or runs that start but fail.
+3. **GitHub's token-expiry email**: sent before the dispatch token expires (see "Token renewal").
 
 **Setup** (once; names below are the ones this README assumes):
 1. **GitHub token.** *Settings → Developer settings → Fine-grained tokens*: repository access
@@ -195,8 +196,8 @@ If the Get secret step fails instead, check the identity's role on the vault.
 **Token renewal.** The token expires after a year (December 2027; GitHub emails a reminder before).
 Before then, regenerate it (or create a new one with the same settings) and add it as a **new
 version** of the `github-dispatch-token` secret. The Logic App reads the latest version, so nothing
-else changes. If it lapses, the cron backup keeps runs going, so the health check may stay quiet:
-the 401s in the Logic App's run history and GitHub's expiry email are the signals.
+else changes. If it lapses, every timer call fails with 401: the Azure Monitor alert fires at once,
+and the health check after 26 h.
 
 ## Ranking evals
 

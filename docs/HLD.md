@@ -63,7 +63,6 @@ A deterministic pipeline, with LLM agents only at three decision points (purple)
 flowchart TD
     REG["Company registry<br/><small>~50 Tier 1, YC, VC lists</small>"] --> SCH["GitHub Actions run + fan-out<br/><small>One job, asyncio</small>"]
     TIMER["Azure Logic App<br/><small>06:47 + 17:47 IST</small>"] -- workflow_dispatch --> SCH
-    CRON["GitHub cron<br/><small>Backup trigger</small>"] -. backup .-> SCH
     DISC["Discovery agent<br/><small>Finds and repairs feeds</small>"] -- saves configs --> REG
 
     SCH --> PA["Platform adapters<br/><small>Greenhouse, Lever, Ashby, Eightfold</small>"]
@@ -96,7 +95,7 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["1 · Timer fires<br/><small>06:47 + 17:47 IST, cron as backup</small>"] --> B["2 · Read reply commands<br/><small>Update outreach + weights</small>"]
+    A["1 · Logic App timer fires<br/><small>06:47 + 17:47 IST</small>"] --> B["2 · Read reply commands<br/><small>Update outreach + weights</small>"]
     B --> C["3 · Fan out per source<br/><small>Newest first, stop at seen job</small>"]
     C -. source broken .-> X["Discovery agent<br/><small>Fixes feed</small>"]
     C --> D["4 · Normalize + dedupe<br/><small>Keep jobs first seen this run</small>"]
@@ -261,7 +260,7 @@ Python, free tiers only, public repo. At this scale one async process per run re
 
 | Concern | Choice | Why |
 | --- | --- | --- |
-| Scheduler | Azure Logic App (Consumption) timer, 06:47 and 17:47 IST, calling GitHub's `workflow_dispatch` API (primary); GitHub Actions cron `17 1,12 * * *` UTC, same times (backup) | Trigger is decoupled from execution: GitHub Actions still runs the job, but GitHub's cron is best-effort (in practice runs started up to 10.5 h late, and three slots in a row were dropped). The Logic App fires on time and reads a repo-scoped GitHub token from Key Vault with its managed identity. Send-once delivery makes a second trigger harmless; a 26 h dead-man's switch (healthchecks.io) catches both triggers failing |
+| Scheduler | Azure Logic App (Consumption) timer, 06:47 and 17:47 IST, calling GitHub's `workflow_dispatch` API; the only automatic trigger (`run.yml` has no cron) | Trigger is decoupled from execution: GitHub Actions still runs the job, but GitHub's cron is best-effort (in practice runs started up to 10.5 h late, and three slots in a row were dropped). The Logic App fires on time and reads a repo-scoped GitHub token from Key Vault with its managed identity. No cron backup: its runs would ping the health check and hide a dead Logic App. Failures are caught by an Azure Monitor alert on failed Logic App runs, a 26 h dead-man's switch (healthchecks.io), and GitHub's token-expiry email |
 | Fan-out | `asyncio` tasks, one per source, per-domain semaphores, retry with backoff | Enough for ~2,000 requests per run in one job |
 | HTTP | `httpx` (async) | Timeouts, HTTP/2, easy to record for tests |
 | Browser | Playwright for Python, only for discovery and JS-only sites | Installed only in the discovery workflow |
@@ -273,7 +272,7 @@ Python, free tiers only, public repo. At this scale one async process per run re
 | Secrets | GitHub Actions secrets: `OPENAI_API_KEY`, `DATABASE_URL`, `GMAIL_TOKEN`, `CV_BLOB_SAS_URL` | Nothing sensitive committed |
 | Tracker | Export of Company + Outreach to a sheet | Full startup list lives outside the email |
 
-**Hosting.** Nothing runs between runs. Each run is a GitHub Actions job: checkout, install dependencies (cached), `python -m jobs.run`, exit. A weekly keep-alive workflow stops GitHub pausing the schedule after 60 days without activity. Actions logs are public, so logs carry counts only, never job data, CV or email content.
+**Hosting.** Nothing runs between runs. Each run is a GitHub Actions job: checkout, install dependencies (cached), `python -m jobs.run`, exit. Actions logs are public, so logs carry counts only, never job data, CV or email content.
 
 **CV loading.** At the start of each run: download the CV with the SAS URL, extract text (`pypdf`), hash it. Only when the hash changes, rebuild the ranking profile (skills, years, projects) with one LLM call and store it, versioned, so rankings record which profile version they used. The SAS is scoped to that one blob, read-only, with an expiry; a run-failure alert fires before it lapses.
 
@@ -308,8 +307,7 @@ The main failure mode is silent: a source quietly returns zero jobs because the 
 | LLM cost spike | Cost per run logged | Hard budget per run; over budget → rank top N by rule score only |
 | Bad LLM output | JSON schema validation | Retry once, else fall back to rule score |
 | Whole run fails | No Run row by 09:00 / 19:00 IST | Alert email |
-| Schedule paused | No run for 24 h | Keep-alive workflow; alert |
-| Trigger misfire (late or dropped trigger) | Health check: no automatic sending run for 26 h | Redundant triggers: Logic App timer (primary) + GitHub cron (backup); send-once makes the extra run harmless |
+| Trigger misfire (Logic App fails or stops firing) | Azure Monitor alert on failed Logic App runs (minutes); health check: no successful timer run for 26 h; GitHub's token-expiry email | Fix the token or the Logic App; a missed slot loses nothing, as the next run emails everything new since the last |
 
 **Metrics per run:** jobs fetched, new, filtered, ranked, emailed per source; agent invocations and outcomes; cost in USD.
 
@@ -389,4 +387,5 @@ Detailed tasks: [TODO.md](../TODO.md).
 | Other — India section (1 Dec 2026) | Not built. Added only if Tier 1 + Tier 1 Startups yield < 5 High India roles/week over 4 weeks; then High only, at most 5, compact rows below Tier 1 |
 | Other sources (1 Dec 2026) | If triggered: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`), via job-alert emails first (Brick 21 parser); a Workday adapter only if several have no alerts |
 | Other cadence (1 Dec 2026) | Twice a day, same schedule as Tier 1 |
-| Scheduler (3 Dec 2026) | Azure Logic App triggers GitHub Actions via workflow_dispatch; GitHub cron is backup. Final. |
+| Scheduler (3 Dec 2026) | Azure Logic App triggers GitHub Actions via workflow_dispatch; it is the only automatic trigger. Final. |
+| Cron backup (3 Dec 2026) | Removed cron backup: it hid Logic App failures from the health check. The keep-alive workflow went with it (nothing scheduled left to pause) |
