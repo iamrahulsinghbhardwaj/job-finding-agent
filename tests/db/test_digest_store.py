@@ -184,3 +184,14 @@ def test_rows_with_text_but_no_stored_hash_still_merge(session: Session) -> None
     digest = select_digest(session, HASH, TODAY)
     assert digest is not None
     assert [len(line.job_ids) for line in digest.sections[0].lines] == [2]
+
+
+def test_jobs_without_a_description_are_marked_title_only(session: Session) -> None:
+    ids = seed(session, {"acme": [job("acme", "1"), job("acme", "2", text="")]})
+    repo.save_descriptions(session, {ids[("acme", "1")]: "Posting acme 1."})  # as ranking does for survivors
+    rank(session, ids[("acme", "1")], 88, "High")
+    rank(session, ids[("acme", "2")], 86, "High")
+    digest = select_digest(session, HASH, TODAY)
+    assert digest is not None
+    flags = {line.job_ids: line.title_only for section in digest.sections for line in section.lines}
+    assert flags == {(ids[("acme", "1")],): False, (ids[("acme", "2")],): True}

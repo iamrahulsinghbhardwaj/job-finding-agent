@@ -2,7 +2,8 @@
 
 The digest is sent FROM a dedicated bot Gmail account (whose refresh token is GMAIL_REFRESH_TOKEN)
 TO DIGEST_TO, your personal address. The bot token has two scopes only: gmail.send (send the
-digest) and gmail.readonly (find a digest again after an interrupted run, see digest/send.py).
+digest) and gmail.readonly (find a digest again after an interrupted run, see digest/send.py; and
+read job-alert emails from configured senders, see adapters/email_alerts.py).
 
 HTTP here goes through Google's client library, not PoliteClient: PoliteClient is for crawling
 public sites; your own accounts' APIs (OpenAI, Gmail, Azure blob) use their SDKs.
@@ -79,40 +80,27 @@ class GmailMailer:
 
     @classmethod
     def from_settings(cls, settings: Settings) -> "GmailMailer":
-        from google.oauth2.credentials import Credentials
-        from googleapiclient.discovery import build
-
-        credentials = Credentials(
-            None,
-            refresh_token=settings.require("gmail_refresh_token"),
-            token_uri=TOKEN_URI,
-            client_id=settings.require("gmail_client_id"),
-            client_secret=settings.require("gmail_client_secret"),
-            scopes=list(SCOPES),
-        )
-        # static_discovery: the Gmail API description ships with the library (no extra request)
-        service = build("gmail", "v1", credentials=credentials, cache_discovery=False, static_discovery=True)
-        return cls(service)
+        return cls(gmail_service(settings))
 
     def send(self, raw: bytes) -> str:
         body = {"raw": base64.urlsafe_b64encode(raw).decode("ascii")}
-        result = _execute(self._messages.send(userId="me", body=body), "send")
+        result = execute(self._messages.send(userId="me", body=body), "send")
         return str(result["id"])
 
     def find_by_message_id(self, rfc_message_id: str) -> str | None:
         query = f"rfc822msgid:{rfc_message_id.strip('<>')}"
-        found = _execute(self._messages.list(userId="me", q=query, maxResults=5), "search")
+        found = execute(self._messages.list(userId="me", q=query, maxResults=5), "search")
         messages = found.get("messages") or []
         return str(messages[0]["id"]) if messages else None
 
     def find_by_subject_token(self, token: str, start: datetime, end: datetime) -> str | None:
         query = f'in:sent subject:"{token}" after:{int(start.timestamp())} before:{int(end.timestamp())}'
-        found = _execute(self._messages.list(userId="me", q=query, maxResults=20), "search")
+        found = execute(self._messages.list(userId="me", q=query, maxResults=20), "search")
         for item in found.get("messages") or []:
             request = self._messages.get(
                 userId="me", id=item["id"], format="metadata", metadataHeaders=["Subject"]
             )
-            meta = _execute(request, "read")
+            meta = execute(request, "read")
             headers = meta.get("payload", {}).get("headers", [])
             subject = next((h["value"] for h in headers if h.get("name", "").lower() == "subject"), "")
             if token in subject:  # Gmail search is word-based: check the exact token
@@ -120,11 +108,29 @@ class GmailMailer:
         return None
 
 
+def gmail_service(settings: Settings) -> Any:
+    """The Gmail API client for the bot account (shared by the digest and the job-alert reader)."""
+    from google.oauth2.credentials import Credentials
+    from googleapiclient.discovery import build
+
+    credentials = Credentials(
+        None,
+        refresh_token=settings.require("gmail_refresh_token"),
+        token_uri=TOKEN_URI,
+        client_id=settings.require("gmail_client_id"),
+        client_secret=settings.require("gmail_client_secret"),
+        scopes=list(SCOPES),
+    )
+    # static_discovery: the Gmail API description ships with the library (no extra request)
+    return build("gmail", "v1", credentials=credentials, cache_discovery=False, static_discovery=True)
+
+
 def missing_gmail_settings(settings: Settings) -> list[str]:
     return [name.upper() for name in GMAIL_SETTINGS if getattr(settings, name) is None]
 
 
-def _execute(request: Any, action: str) -> dict[str, Any]:
+def execute(request: Any, action: str) -> dict[str, Any]:
+    """Run one Gmail API request; any failure becomes a MailError that is safe to log."""
     try:
         return request.execute(num_retries=2)  # Google's own backoff for 429 / 5xx
     except Exception as exc:  # HttpError, RefreshError (bad or expired token), network errors

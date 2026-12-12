@@ -119,6 +119,12 @@ def save_backfilled(session: Session, source_id: int, keys: Iterable[str]) -> No
     session.flush()
 
 
+def _source_kind(platform: Platform) -> str:
+    if platform is Platform.EMAIL_ALERT:
+        return "email_alert"
+    return "custom" if platform in _CUSTOM_PLATFORMS else "platform"
+
+
 SourceRef = tuple[str, str, str]  # (company slug, platform, tenant)
 
 
@@ -156,7 +162,7 @@ def sync_registry(session: Session, companies: Iterable[core.Company]) -> dict[S
         for config in company.sources:
             source_stmt = pg_insert(Source).values(
                 company_id=company_id,
-                kind="custom" if config.platform in _CUSTOM_PLATFORMS else "platform",
+                kind=_source_kind(config.platform),
                 platform=config.platform.value,
                 tenant=config.tenant,
                 tenant_config=dict(config.extra),

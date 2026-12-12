@@ -338,3 +338,64 @@ def test_config_phrases_are_in_words_form() -> None:
     )
     for phrase in phrases:
         assert words(phrase).strip() == phrase, phrase
+
+
+# --- prefiltered sources (e.g. job-alert emails) -----------------------------------------------
+
+
+def alert_company() -> Company:
+    alerts = SourceConfig(
+        platform=Platform.EMAIL_ALERT,
+        tenant="alerts@careers.example.com",
+        prefiltered=True,
+        extra={"job_hosts": ["jobs.example.com"]},
+    )
+    return company(Tier.T1).model_copy(update={"sources": [company(Tier.T1).sources[0], alerts]})
+
+
+def alert_job(title: str, location: str = "Hyderabad, India") -> NormalizedJob:
+    """As an alert email delivers it: no description, so no years."""
+    raw = RawJob(
+        source_job_id=f"{title}|{location}",
+        company_slug="acme",
+        title=title,
+        location_raw=location,
+        url=HttpUrl("https://jobs.example.com/job/1234567"),
+        posted_at=None,
+        raw={},
+    )
+    return normalize(raw, source="email_alert:alerts@careers.example.com")
+
+
+@pytest.mark.parametrize(
+    ("title", "ok", "reason"),
+    [
+        ("Software Engineer", True, "ok"),  # plain title, no years: would be title_yoe_unknown
+        ("Software Engineer II", True, "ok"),
+        ("Cloud Infrastructure Engineer", True, "ok"),  # no title keyword: would be "title"
+        ("Principal Software Engineer", False, "excluded:principal"),
+        ("Software Engineering Intern", False, "excluded:intern"),
+        ("Software Engineering Manager", False, "excluded:manager"),
+        ("Platform Partner Lead", False, "not_engineering"),  # "Platform" alert noise
+        ("Product Marketing Manager, Platform", False, "excluded:manager"),
+    ],
+)
+def test_prefiltered_source_skips_title_and_experience_rules_only(title: str, ok: bool, reason: str) -> None:
+    assert passes(alert_job(title), alert_company()) == (ok, reason)
+
+
+def test_prefiltered_source_still_applies_location() -> None:
+    assert passes(alert_job("Software Engineer", "Redmond, Washington, United States"), alert_company()) == (
+        False,
+        "location",
+    )
+
+
+def test_prefiltered_skips_the_experience_rule() -> None:
+    too_senior = alert_job("Software Engineer").model_copy(update={"min_yoe": 12})
+    assert passes(too_senior, alert_company()) == (True, "ok")
+
+
+def test_other_sources_of_the_same_company_keep_every_rule() -> None:
+    """The flag belongs to the source, not the company: its Greenhouse jobs are filtered as before."""
+    assert passes(job("Software Engineer"), alert_company()) == (False, "title_yoe_unknown")

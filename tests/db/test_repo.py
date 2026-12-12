@@ -179,6 +179,19 @@ def test_sync_registry_inserts_companies_and_sources(session: Session) -> None:
     assert (company.tier, company.source_list, company.india_presence) == ("T1", "registry", True)
 
 
+def test_email_alert_sources_get_their_own_kind(session: Session) -> None:
+    alerts = {
+        "platform": "email_alert",
+        "tenant": "alerts@careers.example.com",
+        "prefiltered": True,
+        "extra": {"job_hosts": ["jobs.example.com"]},
+    }
+    ids = repo.sync_registry(session, [registry_company(sources=[alerts])])
+    source = session.get(Source, ids[("amazon", "email_alert", "alerts@careers.example.com")])
+    assert source is not None
+    assert source.kind == "email_alert"
+
+
 def test_sync_registry_is_idempotent_and_registry_wins(session: Session) -> None:
     first = repo.sync_registry(session, [registry_company()])
     blocked = registry_company(

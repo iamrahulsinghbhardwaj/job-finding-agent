@@ -33,6 +33,7 @@ class Platform(StrEnum):
     EIGHTFOLD = "eightfold"
     AMAZON = "amazon"
     CUSTOM = "custom"
+    EMAIL_ALERT = "email_alert"  # a company's job-alert emails in the bot inbox; tenant = sender address
 
 
 class SourceStatus(StrEnum):
@@ -51,6 +52,10 @@ class SourceConfig(_Model):
     status: SourceStatus = SourceStatus.ACTIVE
     blocked_reason: str | None = None  # required when blocked: what was seen, and when
     timeout_seconds: float | None = Field(default=None, gt=0, le=3600)  # None: the crawl default
+    # The source already searched for engineering roles (e.g. a job alert for "Software Engineer"):
+    # the filter skips its title-keyword/level and experience rules, but still applies location,
+    # excluded words and the engineering-word rule (see pipeline/filter.py).
+    prefiltered: bool = False
 
     @model_validator(mode="after")
     def _blocked_needs_reason(self) -> Self:

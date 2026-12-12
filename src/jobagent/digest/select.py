@@ -47,6 +47,7 @@ class DigestLine:
     url: str  # from source data, never from the LLM
     star: bool = False  # Europe: the company has a US transfer path
     rule: bool = False  # scored by the rule fallback, not the LLM
+    title_only: bool = False  # no description was available: ranked on title and location only
 
     @property
     def duplicates(self) -> int:
@@ -104,6 +105,7 @@ class DigestRow:
     posted_at: datetime | None
     url: str
     description_hash: str | None
+    title_only: bool = False  # no stored description (e.g. a job-alert email): ranked on title only
 
 
 def emailed_job_ids(session: Session) -> frozenset[int]:
@@ -209,6 +211,7 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
                 url=r.url,
                 # older rows have the text but no stored hash: hash the text
                 description_hash=r.description_hash or repo.description_hash(r.description_text),
+                title_only=not r.description_text,
             )
         )
     return rows
@@ -273,4 +276,5 @@ def _line(group: list[DigestRow], today: date, stars: bool) -> DigestLine:
         url=best.url,
         star=stars and best.us_transfer_path,
         rule=best.model == RULE_MODEL,
+        title_only=best.title_only,
     )

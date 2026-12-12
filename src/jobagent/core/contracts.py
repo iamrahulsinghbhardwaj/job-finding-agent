@@ -27,6 +27,7 @@ class QueryLedger:
     finished: set[str] = field(default_factory=set[str])
     full_pass: set[str] = field(default_factory=set[str])
     capped: set[str] = field(default_factory=set[str])  # full passes that stopped at max_pages
+    retired: set[str] = field(default_factory=set[str])  # keys that can never come back: dropped on save
 
     def can_stop_early(self, key: str) -> bool:
         return key in self.backfilled
@@ -35,10 +36,11 @@ class QueryLedger:
         """What to store: old + new full passes, minus any query whose pass was cut short.
 
         An interrupted pass un-backfills its query even if it was backfilled before: it may have
-        stored new jobs from page 1 while newer jobs on page 2 were never reached.
+        stored new jobs from page 1 while newer jobs on page 2 were never reached. Retired keys
+        (e.g. an alert email older than the search window) are dropped so the record stays small.
         """
         interrupted = self.started - self.finished
-        return frozenset((self.backfilled | self.full_pass) - interrupted)
+        return frozenset((self.backfilled | self.full_pass) - interrupted - self.retired)
 
 
 @runtime_checkable

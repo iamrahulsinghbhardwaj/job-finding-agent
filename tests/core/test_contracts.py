@@ -121,3 +121,12 @@ def test_ledger_early_stop_keeps_backfilled() -> None:
     ledger.started.add("q")
     ledger.finished.add("q")  # stopped early at a known page: not a full pass, but clean
     assert ledger.updated_backfilled() == {"q"}
+
+
+def test_ledger_retired_keys_are_dropped_on_save() -> None:
+    ledger = QueryLedger(backfilled=frozenset({"msg:old", "msg:kept"}))
+    ledger.started.add("msg:new")
+    ledger.full_pass.add("msg:new")
+    ledger.finished.add("msg:new")
+    ledger.retired.add("msg:old")
+    assert ledger.updated_backfilled() == {"msg:kept", "msg:new"}

@@ -9,7 +9,7 @@ from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from jobagent.digest.select import Digest
+from jobagent.digest.select import Digest, DigestLine
 
 OUT_PATH = Path("out/digest.html")  # gitignored
 BADGE_COLORS = {"High": "#15803d", "Medium": "#b45309", "Low": "#71717a"}
@@ -36,13 +36,17 @@ def days_text(days: int | None) -> str:
     return "1 day ago" if days == 1 else f"{days} days ago"
 
 
+def _tags(line: DigestLine) -> str:
+    return (" [rule score]" if line.rule else "") + (" [ranked on title only]" if line.title_only else "")
+
+
 def render_text(digest: Digest) -> str:
     """The plain-text part of the email: the same lines, no reasons for compact rows."""
     out = [digest.subject, f"Job digest, {digest.today:%a %d %b %Y}", ""]
     for section in digest.sections:
         out += [f"{section.name} ({section.count})", "=" * len(section.name)]
         for line in section.full:
-            tags = " [rule score]" if line.rule else ""
+            tags = _tags(line)
             star = "* " if line.star else ""
             out += [
                 f"{line.score} {line.fit}{tags}  {star}{line.company} - {line.title}",
@@ -54,7 +58,7 @@ def render_text(digest: Digest) -> str:
         if section.compact:
             out.append(f"More Medium matches ({len(section.compact)}):")
             out += [
-                f"  {line.score}{' [rule score]' if line.rule else ''}  {'* ' if line.star else ''}"
+                f"  {line.score}{_tags(line)}  {'* ' if line.star else ''}"
                 f"{line.company} - {line.title} | {line.location} | {line.url}"
                 for line in section.compact
             ]
