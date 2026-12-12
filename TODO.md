@@ -56,7 +56,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [x] Greenhouse adapter
 - [x] Lever adapter
 - [x] Ashby adapter
-- [ ] Eightfold adapter (Microsoft, Netflix): `pcsx/search` + `pcsx/position_details`
+- [ ] Eightfold adapter (Microsoft, Netflix): `pcsx/search` + `pcsx/position_details` (Microsoft: blocked, see Brick 8; covered by job-alert emails instead)
 - [x] Amazon adapter (`search.json`, split by category to stay under the 10,000 cap)
 - [ ] Contract tests per adapter against recorded responses
 - [x] Incremental crawl: paged sources stop a query at the first page of already-stored ids (`max_pages` hard cap); board sources fetch the whole board
@@ -89,8 +89,9 @@ Design: [docs/HLD.md](docs/HLD.md)
   - [ ] Gmail clips HTML over ~102 KB: the first (backlog) digest is ~129 KB, half of it inline styles
 - [x] Run summary: include `NormalizeStats.as_counts()` per source in `Run.per_source_counts` (unknown-location share, target < 5%)
 - [ ] Send via Gmail; idempotent via `Run.emailed_job_ids`; no email when nothing is new
-- [ ] **Gate:** 7 consecutive scheduled runs, 0 duplicate emails. Scheduled = Logic App timer runs
-  (`trigger=timer`); manual runs do not count. 2 of 7 as of 3 Dec 2026 (both from the old GitHub cron)
+- [x] **Gate:** 7 consecutive scheduled runs, 0 duplicate emails. Scheduled = Logic App timer runs
+  (`trigger=timer`); manual runs do not count. Passed 11 Dec 2026: 16 timer runs in a row since 4 Dec, each at
+  06:47 or 17:47 IST, 0 duplicates across 15 sent digests
 - [ ] Renew the GitHub dispatch token before expiry (Dec 2027)
 
 ## Phase 2 · Startups (weeks 4–5)
@@ -100,6 +101,13 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [ ] YC job listings adapter (salary, experience, visa fields)
 - [ ] Startup companies tracked even with zero openings; visa label on roles
 - [x] Migrations: Signal, Outreach, Command, Digest item; company startup fields (Brick 20)
+- [x] Job-alert email source (Brick 21): `adapters/email_alerts.py`, platform `email_alert` (tenant = sender address)
+  - Microsoft first (its careers API blocks plain HTTP); reads the bot inbox, never Microsoft's site
+  - Exact From match + Gmail's DKIM pass (aligned with the From domain, or `extra.dkim_domains`); rejects counted
+  - Processed Gmail ids in the crawl ledger; same job in two alerts yielded once; job id from the job URL path
+  - No description: `has_description=False`, digest line says "ranked on title only"
+  - `prefiltered: true` per source: the filter skips the title-keyword/level and experience rules only
+  - `health_check`: a verified alert within `extra.alert_max_gap_days` (default 7)
 - [ ] Signal detection: funding round, new batch, launch, first engineering post
 - [ ] Take-your-shot scorer: 3–5 per run, max 2 per niche, 60-day cool-off
 - [ ] Research agent: brief + Gmail draft (10-step limit, public contacts only, never sends)
@@ -116,7 +124,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [ ] Google adapter (embedded JSON, 1,000-result cap per query)
 - [ ] Apple adapter
 - [ ] Uber adapter (endpoint found by the discovery agent)
-- [ ] Meta via job-alert emails parsed from Gmail
+- [ ] Meta via job-alert emails parsed from Gmail (the `email_alert` source from Brick 21; Meta needs its own parser)
 - [ ] Workday adapter
 - [ ] Run-failure alert email; schedule-paused alert
 - [ ] Cost per run logged

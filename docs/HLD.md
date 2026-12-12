@@ -151,7 +151,7 @@ class JobSource(Protocol):
 | --- | --- | --- | --- |
 | Platform adapters | Greenhouse, Lever, Ashby, Eightfold (Microsoft, Netflix), Workday | Public or page-backing JSON endpoints | Low |
 | Custom adapters | Amazon (public search JSON), Google (JSON embedded in results page), Apple, Uber | Endpoint found once by network capture | Medium: undocumented, breaks every few months |
-| Email-alert sources | Meta and any site that blocks automation | Subscribe to the company's own job alerts; parse them from Gmail | Low, and compliant |
+| Email-alert sources | Microsoft (live), Meta and any site that blocks automation | Subscribe the bot address to the company's own job alerts; parse them from the bot's Gmail inbox | Low, and compliant |
 | YC listings | YC job pages and company job pages | Public listing pages with structured salary, experience and visa fields | Low |
 | Directory feeds | YC directory (Algolia index; key read fresh each run), VC portfolio pages | Company discovery only, no jobs | Low |
 
@@ -162,6 +162,13 @@ Reference endpoints:
 - Ashby: `https://api.ashbyhq.com/posting-api/job-board/{board}?includeCompensation=true`
 - Amazon: `https://www.amazon.jobs/en/search.json` (max 10,000 results per search → split by category)
 - Microsoft (Eightfold): `https://apply.careers.microsoft.com/api/pcsx/search?domain=microsoft.com&query=…&location=India` + `/api/pcsx/position_details` (the older `/api/apply/v2/jobs` returns 403)
+
+**Email-alert sources** (`adapters/email_alerts.py`, platform `email_alert`). For sites that block plain HTTP (Microsoft's careers API, Brick 8), the bot Gmail account subscribes to the company's own job alerts, and the crawl reads them with the bot's existing `gmail.readonly` scope. Nothing is ever fetched from the company's site.
+- **Which emails.** `tenant` is the sender address. A message is used only if its From address matches exactly **and** Gmail's own `Authentication-Results` header (the topmost one, written by `mx.google.com`) shows `dkim=pass` for a domain aligned with the From domain, or for one of `extra.dkim_domains` when the company signs with its email vendor's domain. Rejected messages are counted by reason, never logged with content.
+- **Which jobs.** Only links on `extra.job_hosts` count. The job id is the numeric id in the job URL's path, and the stored URL drops the query string (tracking parameters). The same job in two alerts (e.g. an India alert and an all-locations alert) is yielded once; across runs the store already knows it.
+- **Incremental.** Processed Gmail message ids are kept in the crawl ledger, saved in the same transaction as the jobs, so a run cut short re-reads the message. The search looks back 14 days; ids older than that are pruned.
+- **No description.** Alerts list title, location and link only. Jobs are stored with `has_description=False`; `get_details` refuses instead of fetching, so the ranker uses title and location, and the digest line says "ranked on title only". The source is marked `prefiltered: true` in `companies.yaml`: the alert already searched for engineering roles, so the filter skips its title-keyword/level and experience rules but still applies location, excluded words and the engineering-word rule.
+- **Health.** `health_check` passes when a verified alert arrived within `extra.alert_max_gap_days` (default 7): no alerts means the subscription may have lapsed.
 
 **Incremental crawl.** Every query is scoped (location, engineering category, newest first). Paging stops at the first job ID already in the store, so most runs cost 1–2 requests per company. Full descriptions are fetched only for new jobs that passed the rule filters.
 

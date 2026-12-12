@@ -14,6 +14,10 @@ The rules run in a fixed order and the first one that fails is the reason:
 5. experience: the posting's years within the tier's YOE_RANGE; a range ("2-12+ years") passes if
    it overlaps. Unknown min_yoe passes.
 
+A job from a PREFILTERED source (SourceConfig.prefiltered: e.g. a job alert that already searched
+for engineering roles, and whose emails carry no description) skips rules 4 and 5: rules 1-3 still
+apply, so location, excluded words and non-engineering titles ("Platform Sales Lead") still drop.
+
 Titles are matched on `title_canonical` (never displayed); the lists live in filter_config.
 Reasons are short codes, safe for public logs ("excluded:manager", "yoe_high", ...).
 """
@@ -25,6 +29,7 @@ from dataclasses import dataclass, field
 
 from jobagent.core.models import Company, JobDetail, NormalizedJob, Tier
 from jobagent.pipeline import filter_config as cfg
+from jobagent.pipeline.normalize import source_key
 
 OK = "ok"
 REMOTE_UNSPECIFIED = "remote_unspecified"
@@ -55,6 +60,8 @@ def passes(job: NormalizedJob, company: Company) -> tuple[bool, str]:
             return False, f"excluded:{word}"
     if not any(_has(title, word) for word in cfg.ENGINEERING_WORDS):
         return False, NOT_ENGINEERING
+    if is_prefiltered(job, company):
+        return True, location
     keywords = cfg.TITLE_KEYWORDS + (cfg.STARTUP_TITLE_KEYWORDS if tier is Tier.T1_STARTUP else ())
     is_sde2 = job.title_level is not None and job.title_level in sde2_levels(company)
     if not is_sde2 and not any(_has(title, word) for word in keywords):
@@ -67,6 +74,11 @@ def passes(job: NormalizedJob, company: Company) -> tuple[bool, str]:
     if experience != OK:
         return False, experience
     return True, location
+
+
+def is_prefiltered(job: NormalizedJob, company: Company) -> bool:
+    """The job came from one of the company's sources marked prefiltered in companies.yaml."""
+    return any(config.prefiltered and source_key(config) == job.source for config in company.sources)
 
 
 def sde2_levels(company: Company) -> frozenset[int]:

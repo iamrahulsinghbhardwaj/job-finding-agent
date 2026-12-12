@@ -469,7 +469,10 @@ async def _with_full_posting(
     try:
         detail = await source.get_details(job.source_job_id)
     except Exception as exc:  # one posting must never stop the run
-        log.info("rank: get_details failed for a %s job: %s", job.source, type(exc).__name__)
+        # platform only: a source key's tenant can be an email address (email_alert sources)
+        log.info(
+            "rank: get_details failed for a %s job: %s", job.source.partition(":")[0], type(exc).__name__
+        )
         return job
     report.details_fetched += 1
     return with_details(job, detail).model_copy(update={"description_text": detail.description_text})

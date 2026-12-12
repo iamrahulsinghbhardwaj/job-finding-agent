@@ -158,3 +158,25 @@ def test_a_big_backlog_digest_stays_under_gmails_clip_limit() -> None:
     assert digest is not None
     assert digest.count == 171
     assert len(render_digest(digest).encode()) < 100 * 1024
+
+
+def test_title_only_rows_say_so_in_html_and_text() -> None:
+    from jobagent.digest.render import render_text
+
+    rows = [
+        row(1, 91, title_only=True, description_hash=None),
+        row(2, 60, title_only=True, description_hash=None),  # Medium: a compact row
+        *(row(10 + i, 73 - i) for i in range(10)),  # push row 2 into the compact list
+        row(3, 88),
+    ]
+    digest = build_digest(rows, TODAY)
+    assert digest is not None
+    html = render_digest(digest)
+    assert html.count("ranked on title only") == 2  # once on the full line, once on the compact row
+    text = render_text(digest)
+    assert text.count("[ranked on title only]") == 2
+    assert "91 High [ranked on title only]  Examplecorp - Backend Engineer 1" in text
+
+
+def test_rows_with_a_description_have_no_title_only_label() -> None:
+    assert "ranked on title only" not in render_digest(fixed_digest())
