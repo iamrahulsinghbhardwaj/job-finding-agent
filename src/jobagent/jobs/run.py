@@ -33,8 +33,21 @@ from jobagent.core.ci import in_ci
 from jobagent.core.clock import now_utc
 from jobagent.core.http import FetchError, PoliteClient
 from jobagent.core.llm import LlmError, LlmLedger
-from jobagent.core.models import Company, NormalizedJob, SearchSpec, Tier, YcDirectoryConfig
-from jobagent.core.registry import RegistryError, load_registry, load_search_specs, load_yc_directory
+from jobagent.core.models import (
+    BoardDetectConfig,
+    Company,
+    NormalizedJob,
+    SearchSpec,
+    Tier,
+    YcDirectoryConfig,
+)
+from jobagent.core.registry import (
+    RegistryError,
+    load_board_detect,
+    load_registry,
+    load_search_specs,
+    load_yc_directory,
+)
 from jobagent.core.settings import Settings
 from jobagent.core.tokens import TokenizerError, ensure_encoding_file, load_tokenizer
 from jobagent.db.session import make_engine
@@ -43,6 +56,7 @@ from jobagent.digest.render import write_digest
 from jobagent.digest.select import Digest, select_digest
 from jobagent.digest.send import deliver, reconcile
 from jobagent.ingest.yc_directory import ingest_if_due
+from jobagent.pipeline.board_detect import run_detection
 from jobagent.pipeline.crawl import CrawlResult, SourceOutcome, crawl
 from jobagent.pipeline.filter import FilterReport, filter_jobs
 from jobagent.pipeline.normalize import NormalizeStats
@@ -224,6 +238,7 @@ class RunOutput:
     rank_note: str | None = None  # why ranking was skipped or failed (safe to print)
     profile: ProfileSync | None = None
     yc_note: str | None = None  # the YC directory step (counts only)
+    board_note: str | None = None  # the board-detection step (counts only)
 
 
 @dataclass(frozen=True)
@@ -261,18 +276,58 @@ async def _yc_step(session: Session, http: PoliteClient, step: YcStep | None) ->
         return f"yc: failed: {type(exc).__name__}"
 
 
+@dataclass(frozen=True)
+class BoardStep:
+    """Board detection in a full, sending run: config, or why it is skipped."""
+
+    config: BoardDetectConfig | None
+    registry_slugs: frozenset[str]
+    skip: str | None = None
+
+
+def board_step(
+    config: BoardDetectConfig | None, companies: list[Company], *, dry_run: bool, partial: bool
+) -> BoardStep:
+    slugs = frozenset(c.slug for c in companies)
+    if dry_run:
+        return BoardStep(config, slugs, skip="boards: skipped (dry run; see python -m jobagent.jobs.boards)")
+    if partial:
+        return BoardStep(config, slugs, skip="boards: skipped (--company run)")
+    return BoardStep(config, slugs)
+
+
+async def _board_step(session: Session, http: PoliteClient, step: BoardStep | None) -> str | None:
+    """Up to the day's cap, after the YC step and before the crawl. A failure is a note only."""
+    if step is None:
+        return None
+    if step.skip:
+        return step.skip
+    if step.config is None:
+        return "boards: off (no board_detect in companies.yaml)"
+    try:
+        report = await run_detection(
+            session, http, config=step.config, registry_slugs=step.registry_slugs, now=now_utc(), apply=True
+        )
+    except Exception as exc:  # e.g. the database: the crawl still runs
+        session.rollback()
+        return f"boards: failed: {type(exc).__name__}"
+    return report.summary(applied=True)
+
+
 async def _run(
     session: Session,
     companies: list[Company],
     specs: dict[Tier, SearchSpec],
     settings: Settings,
     yc: YcStep | None = None,
+    boards: BoardStep | None = None,
 ) -> RunOutput:
     async with PoliteClient() as http:  # open for the whole run: ranking may call get_details
         yc_note = await _yc_step(session, http, yc)
+        board_note = await _board_step(session, http, boards)
         result = await crawl(session, companies, specs, http=http)
         survivors, report, passed_new = filter_run(result, companies)
-        output = RunOutput(result, survivors, report, passed_new, yc_note=yc_note)
+        output = RunOutput(result, survivors, report, passed_new, yc_note=yc_note, board_note=board_note)
         missing = [name.upper() for name in RANK_SETTINGS if getattr(settings, name) is None]
         if missing:
             return _with(output, rank_note=f"ranking skipped: missing {', '.join(missing)}")
@@ -344,6 +399,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         companies = load_registry(args.path)
         specs = load_search_specs(args.path)
         yc_config = load_yc_directory(args.path)
+        board_config = load_board_detect(args.path)
     except RegistryError as exc:
         print(f"Registry error: {exc}", file=sys.stderr)
         return 1
@@ -361,8 +417,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     digest_code = 0
     try:
         with Session(engine) as session:
-            yc = yc_step(yc_config, all_companies, dry_run=args.dry_run, partial=bool(args.company))
-            output = asyncio.run(_run(session, companies, specs, settings, yc))
+            partial = bool(args.company)
+            yc = yc_step(yc_config, all_companies, dry_run=args.dry_run, partial=partial)
+            boards = board_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
+            output = asyncio.run(_run(session, companies, specs, settings, yc, boards))
             if output.profile is not None:
                 digest_lines, digest_code = digest_step(
                     session,
@@ -373,8 +431,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
     finally:
         engine.dispose()
-    if output.yc_note:
-        print(output.yc_note)
+    for note in (output.yc_note, output.board_note):
+        if note:
+            print(note)
     print(format_summary(output.crawl))
     print(format_filter(output.report, output.passed_new))
     if output.rank is not None and output.ledger is not None:

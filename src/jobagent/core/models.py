@@ -199,3 +199,10 @@ class YcDirectoryConfig(_Model):
         if not 0 <= low <= high:
             raise ValueError("team_size must be [low, high] with 0 <= low <= high")
         return self
+
+
+class BoardDetectConfig(_Model):
+    """companies.yaml `board_detect`: finding Greenhouse/Lever/Ashby boards for startups (HLD §5)."""
+
+    per_day: int = Field(default=50, ge=0, le=500)  # companies checked per UTC day, at most
+    retry_days: int = Field(default=30, ge=1, le=365)  # look again after not_found / mismatch

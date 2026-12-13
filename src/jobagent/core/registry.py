@@ -8,7 +8,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from jobagent.core.models import Company, SearchSpec, Tier, YcDirectoryConfig
+from jobagent.core.models import BoardDetectConfig, Company, SearchSpec, Tier, YcDirectoryConfig
 
 
 class RegistryError(ValueError):
@@ -66,6 +66,22 @@ def load_yc_directory(path: Path) -> YcDirectoryConfig | None:
             f"{'.'.join(str(p) for p in e['loc']) or 'yc'}: {e['msg']}" for e in exc.errors()
         )
         raise RegistryError(f"{path}: directories.yc: {problems}") from None
+
+
+def load_board_detect(path: Path) -> BoardDetectConfig | None:
+    """Parse `board_detect`; None when the block is absent (board detection is then off)."""
+    block = _read_yaml(path).get("board_detect")
+    if block is None:
+        return None
+    if not isinstance(block, dict):
+        raise RegistryError(f"{path}: 'board_detect:' must be a mapping")
+    try:
+        return BoardDetectConfig.model_validate(block)
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or 'board_detect'}: {e['msg']}" for e in exc.errors()
+        )
+        raise RegistryError(f"{path}: board_detect: {problems}") from None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

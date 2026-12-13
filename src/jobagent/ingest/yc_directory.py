@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from jobagent.core.http import BlockedError, PoliteClient
 from jobagent.core.models import YcDirectoryConfig
+from jobagent.core.robots import looks_like_challenge, robots_allows
 from jobagent.db import ingest_runs, repo
 from jobagent.pipeline.crawl import describe_error
 
@@ -49,7 +50,6 @@ ROBOTS_URL = f"{SITE}/robots.txt"
 PAGE_PATH = "/companies"
 PAGE_URL = f"{SITE}{PAGE_PATH}"
 INDEX = "YCCompany_production"
-ROBOT_NAME = "jobagent"  # the product token of PoliteClient's User-Agent
 MAX_REQUESTS = 25
 HITS_PER_PAGE = 1000  # Algolia's maximum; the largest batch has about 400 companies
 ATTRIBUTES = (
@@ -75,7 +75,6 @@ _LONG_BATCH = re.compile(r"(winter|spring|summer|fall)\s+(\d{4})")
 _SHORT_BATCH = re.compile(r"(w|x|sp|s|f)(\d{2})")
 _SLUG = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _OPTS = re.compile(r"window\.AlgoliaOpts\s*=\s*(\{.*?\})\s*;", re.DOTALL)
-_CHALLENGE = ("challenge-platform", "cf-challenge", "captcha", "just a moment...")
 
 REGIONS = {  # report buckets: a company counts in each bucket it belongs to
     "india": {"India"},
@@ -147,50 +146,7 @@ def select_batches(names: Iterable[str], today: date, config: YcDirectoryConfig)
     return BatchPlan(relaxed=newest + upcoming, strict=strict)
 
 
-# --- robots.txt and the page -------------------------------------------------------------------
-
-
-def robots_allows(robots_txt: str, path: str, robot: str = ROBOT_NAME) -> bool:
-    """Whether robots.txt lets `robot` fetch `path` (Google's rules: the most specific matching
-    group, else "*"; the longest matching pattern wins, Allow on a tie; `*` and `$` supported)."""
-    groups = _robot_groups(robots_txt)
-    named = [rules for agents, rules in groups if any(a != "*" and a in robot.lower() for a in agents)]
-    chosen = named or [rules for agents, rules in groups if "*" in agents]
-    rules = [rule for group in chosen for rule in group]
-    best: tuple[int, bool] | None = None  # (pattern length, allow)
-    for allow, pattern in rules:
-        if pattern and _robots_match(pattern, path):
-            candidate = (len(pattern), allow)
-            if best is None or candidate > best:
-                best = candidate
-    return True if best is None else best[1]
-
-
-def _robot_groups(text: str) -> list[tuple[set[str], list[tuple[bool, str]]]]:
-    groups: list[tuple[set[str], list[tuple[bool, str]]]] = []
-    agents: set[str] = set()
-    rules: list[tuple[bool, str]] = []
-    for raw in text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if ":" not in line:
-            continue
-        key, value = (part.strip() for part in line.split(":", 1))
-        key = key.lower()
-        if key == "user-agent":
-            if rules:  # a new group starts
-                groups.append((agents, rules))
-                agents, rules = set(), []
-            agents.add(value.lower())
-        elif key in ("allow", "disallow") and agents:
-            rules.append((key == "allow", value))
-    if agents:
-        groups.append((agents, rules))
-    return groups
-
-
-def _robots_match(pattern: str, path: str) -> bool:
-    regex = "".join(".*" if ch == "*" else re.escape(ch) for ch in pattern.rstrip("$"))
-    return re.match(regex + ("$" if pattern.endswith("$") else ""), path) is not None
+# --- the page ----------------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -198,11 +154,6 @@ class AlgoliaConfig:
     app_id: str
     api_key: str = field(repr=False)  # never printed or logged
     index: str
-
-
-def looks_like_challenge(html: str) -> bool:
-    lower = html.lower()
-    return any(marker in lower for marker in _CHALLENGE)
 
 
 def read_algolia_config(html: str) -> AlgoliaConfig:
@@ -305,6 +256,8 @@ class YcCompany:
     hq_location: str | None
     niche: str | None
     regions: frozenset[str]
+    # Only orders board checks (see models.Company.is_hiring): never ranking, digest or outreach.
+    is_hiring: bool | None = None
 
 
 def keep_reason(hit: Mapping[str, Any], *, strict: bool, config: YcDirectoryConfig) -> str | None:
@@ -331,6 +284,7 @@ def to_company(hit: Mapping[str, Any]) -> YcCompany | None:
         return None
     size = hit.get("team_size")
     regions = hit.get("regions")
+    hiring = hit.get("isHiring")
     return YcCompany(
         slug=slug,
         name=name,
@@ -343,6 +297,7 @@ def to_company(hit: Mapping[str, Any]) -> YcCompany | None:
         regions=frozenset(r for r in regions if isinstance(r, str))
         if isinstance(regions, list)
         else frozenset(),
+        is_hiring=hiring if isinstance(hiring, bool) else None,
     )
 
 
@@ -481,6 +436,8 @@ def apply_companies(
             team_size=c.team_size,
             hq_location=c.hq_location,
             niche=c.niche,
+            regions=sorted(c.regions),
+            is_hiring=c.is_hiring,
         )
         report.outcomes[outcome] += 1
 

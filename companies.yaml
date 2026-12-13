@@ -25,6 +25,12 @@ directories:
       any_size: true
       hiring_required: false
 
+# Find Greenhouse/Lever/Ashby boards for Tier 1 Startups without a source (HLD §5). Remove the
+# block to turn it off.
+board_detect:
+  per_day: 50       # companies checked per day, at most (both daily runs share it)
+  retry_days: 30    # look again after "no board" or "board doesn't match"
+
 companies:
   - slug: microsoft
     name: Microsoft
