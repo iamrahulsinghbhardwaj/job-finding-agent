@@ -13,6 +13,18 @@ search:
   OTHER:
     countries: [IN]
 
+# Company directories that add Tier 1 Startups (HLD §4). YC: read once a day from the public
+# directory (its Algolia index; limits in HLD §12). Remove the block to turn ingestion off.
+directories:
+  yc:
+    cadence_hours: 24       # at most once a day
+    batch_years: 4          # batches that started within the last 4 years
+    team_size: [10, 500]    # older batches: active + hiring + this team size
+    newest_batches: 2       # the 2 newest batches that have started, plus any upcoming batch:
+    newest_rules:           #   active only, with these relaxed rules
+      any_size: true
+      hiring_required: false
+
 companies:
   - slug: microsoft
     name: Microsoft

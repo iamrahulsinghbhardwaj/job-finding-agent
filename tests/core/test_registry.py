@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from jobagent.core.models import Platform, SourceStatus, Tier
-from jobagent.core.registry import RegistryError, load_registry, load_search_specs
+from jobagent.core.models import Platform, SourceStatus, Tier, YcDirectoryConfig
+from jobagent.core.registry import RegistryError, load_registry, load_search_specs, load_yc_directory
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -143,3 +143,46 @@ def test_committed_search_scope() -> None:
     assert specs[Tier.T1].countries == ["IN", "IE", "GB", "NL", "DE", "CH", "PL", "SE", "DK"]
     assert specs[Tier.T1].keywords == []
     assert specs[Tier.OTHER].countries == ["IN"]
+
+
+# --- directories.yc ----------------------------------------------------------------------------
+
+
+def test_committed_yc_directory_config() -> None:
+    config = load_yc_directory(REPO_ROOT / "companies.yaml")
+    assert config is not None
+    assert (config.cadence_hours, config.batch_years, config.team_size) == (24, 4, (10, 500))
+    assert config.newest_batches == 2
+    assert (config.newest_rules.any_size, config.newest_rules.hiring_required) == (True, False)
+
+
+@pytest.mark.parametrize("body", ["companies: []\n", "directories:\n  yc:\ncompanies: []\n"])
+def test_yc_directory_absent_is_off(tmp_path: Path, body: str) -> None:
+    path = tmp_path / "companies.yaml"
+    path.write_text(body)
+    assert load_yc_directory(path) is None
+
+
+def test_yc_directory_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "companies.yaml"
+    path.write_text("directories:\n  yc: {}\n")
+    assert load_yc_directory(path) == YcDirectoryConfig()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("directories: [yc]\n", "must be a mapping"),
+        ("directories:\n  wellfound: {}\n", "unknown entries"),
+        ("directories:\n  yc: {team_size: [500, 10]}\n", "team_size"),
+        ("directories:\n  yc: {cadence_hours: 0}\n", "cadence_hours"),
+        ("directories:\n  yc: {newest_batches: -1}\n", "newest_batches"),
+        ("directories:\n  yc: {newest_rules: {any_size: maybe}}\n", "newest_rules.any_size"),
+        ("directories:\n  yc: {batch_year: 4}\n", "batch_year"),
+    ],
+)
+def test_bad_yc_directory_fails(tmp_path: Path, body: str, message: str) -> None:
+    path = tmp_path / "companies.yaml"
+    path.write_text(body)
+    with pytest.raises(RegistryError, match=message):
+        load_yc_directory(path)

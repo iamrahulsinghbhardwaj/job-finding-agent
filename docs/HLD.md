@@ -123,7 +123,7 @@ Precedence when lists overlap: **Tier 1 list → Tier 1 Startup list → Other.*
 | Tier | Source of companies | Unit in digest | Locations | Visa rule | Cadence |
 | --- | --- | --- | --- | --- | --- |
 | Tier 1 | Hand-curated list of ~50 (FAANG+, big tech, infra, fintech, security, AI labs, Indian top product) | Jobs | India + Europe hubs: Dublin, London, Amsterdam, Berlin, Zurich, Warsaw, Stockholm, Copenhagen | Label only | 2x/day |
-| Tier 1 Startups | YC directory (hiring, recent batches, 10–500 people, active) + top VC portfolios (a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed) | Companies, with jobs attached | Anywhere | No filter; label only | 2x/day |
+| Tier 1 Startups | YC directory (rules below) + top VC portfolios (a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed) | Companies, with jobs attached | Anywhere | No filter; label only | Companies daily; jobs 2x/day |
 | Other | Not crawled by default. Only if triggered (below): 15–20 hand-picked India tech centres | Jobs | India | n/a | 2x/day |
 
 - **Title keywords (all tiers):** SDE2, Senior, Backend, Platform, Distributed Systems, AI Engineer
@@ -133,6 +133,13 @@ Precedence when lists overlap: **Tier 1 list → Tier 1 Startup list → Other.*
 - New companies found by the agent get a suggested tier and sit in an **Unreviewed** bucket until I confirm
 - **Other is India only, by design.** A company worth moving to Europe for is promoted to Tier 1: use the tier, not the location filter
 - **Other is conditional.** There is no Fortune 500 crawl. The Other tier (and its digest section) is added only if Tier 1 + Tier 1 Startups yield fewer than 5 High India roles a week, averaged over 4 weeks. Then: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`), read via job-alert emails first (the Brick 21 parser); a Workday adapter only if several of them have no alerts
+
+**YC directory ingestion** (`ingest/yc_directory.py`, settings in `companies.yaml` under `directories.yc`). Companies only, no jobs; once a day, from the twice-daily run (`cadence_hours: 24`), or by hand with `python -m jobagent.jobs.yc --dry-run | --apply`.
+- **Newest batches** (`newest_batches: 2`): the two most recent batches that have started, plus any upcoming batch. Active only; any team size and hiring optional (`newest_rules`), because I track young startups with or without openings for cold outreach.
+- **Older batches** that started within `batch_years` (4): active, hiring, and team size within `team_size` (10–500).
+- Batches are Winter, Spring, Summer and Fall (short codes W, X, S, F); stored as the short code, e.g. `F26`.
+- **Tier protection.** A new company is added as confirmed `T1_STARTUP` (source_list `yc`). A company in `companies.yaml` (or first added by it) is never touched. An unreviewed company is upgraded to confirmed `T1_STARTUP`. A confirmed company whose tier I changed keeps it. Details (team size, one-liner…) are refreshed on rows the YC directory added; on other rows only empty fields are filled.
+- Each ingestion is recorded in `ingest_run` (status and counts by batch, region, skip reason and outcome), which drives the cadence and the stop rule (§12).
 
 ---
 
@@ -153,7 +160,7 @@ class JobSource(Protocol):
 | Custom adapters | Amazon (public search JSON), Google (JSON embedded in results page), Apple, Uber | Endpoint found once by network capture | Medium: undocumented, breaks every few months |
 | Email-alert sources | Microsoft (live), Meta and any site that blocks automation | Subscribe the bot address to the company's own job alerts; parse them from the bot's Gmail inbox | Low, and compliant |
 | YC listings | YC job pages and company job pages | Public listing pages with structured salary, experience and visa fields | Low |
-| Directory feeds | YC directory (Algolia index; key read fresh each run), VC portfolio pages | Company discovery only, no jobs | Low |
+| Directory feeds | YC directory (its public Algolia index; app id and key read from the `/companies` page on every ingestion), VC portfolio pages | Company discovery only, no jobs | Low |
 
 Reference endpoints:
 
@@ -169,6 +176,8 @@ Reference endpoints:
 - **Incremental.** Processed Gmail message ids are kept in the crawl ledger, saved in the same transaction as the jobs, so a run cut short re-reads the message. The search looks back 14 days; ids older than that are pruned.
 - **No description.** Alerts list title, location and link only. Jobs are stored with `has_description=False`; `get_details` refuses instead of fetching, so the ranker uses title and location, and the digest line says "ranked on title only". The source is marked `prefiltered: true` in `companies.yaml`: the alert already searched for engineering roles, so the filter skips its title-keyword/level and experience rules but still applies location, excluded words and the engineering-word rule.
 - **Health.** `health_check` passes when a verified alert arrived within `extra.alert_max_gap_days` (default 7): no alerts means the subscription may have lapsed.
+
+**YC directory: why the index is queried directly.** ycombinator.com's robots.txt (read 12 Dec 2026) has `User-Agent: *` with `Disallow: /companies?*` and `Allow: /`. The `/companies` page itself is allowed; only its filtered URLs (`/companies?batch=…`) are not. The page is a client-side app: it loads the company list from an Algolia search index, using an app id and a time-limited, read-only search key embedded in the page (`window.AlgoliaOpts`, restricted to the public company indices). So the ingestion fetches robots.txt and `/companies` (both allowed), reads the current key from the page, and asks the same index the page asks, one query per batch, instead of requesting the disallowed filtered page URLs. It runs at low volume within the limits in §12, and it re-checks robots.txt on every ingestion: if `/companies` is ever disallowed, it stops.
 
 **Incremental crawl.** Every query is scoped (location, engineering category, newest first). Paging stops at the first job ID already in the store, so most runs cost 1–2 requests per company. Full descriptions are fetched only for new jobs that passed the rule filters.
 
@@ -244,6 +253,7 @@ The tables live in one Postgres database; the company row is the hub everything 
 | Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error | Reply commands; unique per Gmail message, so applied once |
 | Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its job or company; unique per (run_id, number) |
 | Run | id, started_at, finished_at, per_source_counts (JSON), emailed_job_ids, cost_usd | Idempotency + observability |
+| Ingest run | id, name (e.g. `yc`), started_at, finished_at, status (running / ok / failed / blocked / unblocked), counts (JSON), error | Company-directory ingestions: daily cadence and the stop rule. Counts and error type only |
 
 The CV and preference weights stay out of the public repo. The CV lives in a private Azure Blob container (see §10); preference weights live in a private config loaded at run time.
 
@@ -332,6 +342,13 @@ The permanent rules for building this project live in `CLAUDE.md`; this section 
 - No LinkedIn, Naukri or Work at a Startup scraping
 - HTTP: `PoliteClient` (`core/http.py`) for crawling public sites and plain downloads (the CV via its SAS URL, the tiktoken table); the SDKs for my own accounts' APIs (OpenAI, Gmail)
 
+**YC directory (Algolia index) limits**, enforced in `ingest/yc_directory.py`
+- At most once a day (`directories.yc.cadence_hours`, recorded in `ingest_run`)
+- One query per batch in the window, plus one for the batch list; more pages only when a batch has more than 1,000 companies. Hard cap of 25 requests per ingestion (robots.txt and the page included); about 18 today
+- Through `PoliteClient`: the project User-Agent, a delay between requests, no cookies
+- The app id and key are read from the page on every ingestion; never hardcoded, stored or logged
+- **Stop rule:** a 403, a challenge page, or a robots.txt change that disallows `/companies` ends the ingestion, records it as `blocked` and reports it in the run output. Every later run skips YC until I check the site and run `python -m jobagent.jobs.yc --unblock`. No workaround
+
 **Logging** (Actions logs are public)
 - Counts and ids only: never job titles, descriptions or ranking reasons, CV or profile text, email addresses, subjects or content, tokens or keys, or URLs with a query string (host + path only)
 - `httpx`/`httpx2` and the Google API client log at WARNING; SQLAlchemy engines use `hide_parameters=True`
@@ -397,4 +414,5 @@ Detailed tasks: [TODO.md](../TODO.md).
 | Other sources (1 Dec 2026) | If triggered: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`), via job-alert emails first (Brick 21 parser); a Workday adapter only if several have no alerts |
 | Other cadence (1 Dec 2026) | Twice a day, same schedule as Tier 1 |
 | Scheduler (3 Dec 2026) | Azure Logic App triggers GitHub Actions via workflow_dispatch; it is the only automatic trigger. Final. |
+| YC directory (12 Dec 2026) | Newest 2 started batches + upcoming: active, any size, hiring optional. Older batches within 4 years: active, hiring, 10–500 people. Public Algolia index queried directly at low volume (robots.txt allows `/companies`, disallows only `/companies?*`); a block disables it until cleared by hand |
 | Cron backup (3 Dec 2026) | Removed cron backup: it hid Logic App failures from the health check. The keep-alive workflow went with it (nothing scheduled left to pause) |

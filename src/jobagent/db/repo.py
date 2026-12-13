@@ -6,6 +6,7 @@ can be committed (or rolled back) as a unit.
 
 import hashlib
 from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from decimal import Decimal
 from typing import Any, cast
 
@@ -24,6 +25,7 @@ STALE = "stale"
 CONFIRMED = "confirmed"
 UNREVIEWED = "unreviewed"
 YC = "yc"
+REGISTRY = "registry"
 _BATCH = 500  # rows per INSERT, well under Postgres' 65,535 bind-parameter limit
 _MAX_ERROR = 500
 _CUSTOM_PLATFORMS = frozenset({Platform.AMAZON, Platform.CUSTOM})  # in-house sites, one company each
@@ -141,7 +143,7 @@ def sync_registry(session: Session, companies: Iterable[core.Company]) -> dict[S
             slug=company.slug,
             name=company.name,
             tier=company.tier.value,
-            source_list="registry",
+            source_list=REGISTRY,
             india_presence=company.india_presence,
             europe_presence=company.europe_presence,
             us_transfer_path=company.us_transfer_path,
@@ -182,6 +184,85 @@ def sync_registry(session: Session, companies: Iterable[core.Company]) -> dict[S
                 source_stmt
             ).scalar_one()
     return ids
+
+
+# Outcomes of upsert_yc_company (counts only, for the ingestion report).
+YC_NEW = "new"
+YC_REFRESHED = "refreshed"
+YC_UPGRADED = "upgraded"  # was unreviewed: now confirmed T1_STARTUP
+YC_TIER_KEPT = "tier_kept"  # confirmed with another tier (set by hand): tier and status untouched
+YC_IN_REGISTRY = "in_registry"  # a companies.yaml company: not touched at all
+_YC_FIELDS = ("website", "one_liner", "yc_batch", "team_size", "hq_location", "niche")
+
+
+def upsert_yc_company(
+    session: Session,
+    *,
+    registry_slugs: AbstractSet[str],
+    slug: str,
+    name: str,
+    website: str | None = None,
+    one_liner: str | None = None,
+    yc_batch: str | None = None,
+    team_size: int | None = None,
+    hq_location: str | None = None,
+    niche: str | None = None,
+) -> str:
+    """Upsert one company from the YC directory; returns the outcome (YC_* above).
+
+    Tier rules (CLAUDE.md "Tiers", HLD §4):
+    - in companies.yaml (registry_slugs), or a row first added by the registry: never touched;
+    - new: confirmed T1_STARTUP, source_list "yc";
+    - unreviewed (a suggested tier, not mine): upgraded to confirmed T1_STARTUP;
+    - confirmed with another tier (I changed it): tier and status kept;
+    - details: refreshed daily on rows the YC directory added (team size grows); on other rows only
+      empty fields are filled.
+    """
+    company = session.execute(select(Company).where(Company.slug == slug)).scalar_one_or_none()
+    outcome = yc_outcome(company, slug, registry_slugs)
+    if outcome == YC_IN_REGISTRY:
+        return outcome
+    details = {"website": website, "one_liner": one_liner, "yc_batch": yc_batch, "team_size": team_size}
+    details |= {"hq_location": hq_location, "niche": niche}
+    if company is None:
+        company = Company(slug=slug, name=name, tier=core.Tier.T1_STARTUP.value, source_list=YC, **details)
+        company.review_status = CONFIRMED
+        session.add(company)
+        session.flush()
+        return outcome
+    refresh = company.source_list == YC
+    if refresh:
+        company.name = name
+    for field in _YC_FIELDS:
+        value = details[field]
+        if value is not None and (refresh or getattr(company, field) is None):
+            setattr(company, field, value)
+    if outcome == YC_UPGRADED:
+        company.tier = core.Tier.T1_STARTUP.value
+        company.review_status = CONFIRMED
+    session.flush()
+    return outcome
+
+
+def yc_outcome(company: Company | None, slug: str, registry_slugs: AbstractSet[str]) -> str:
+    """What a YC find does to this company (the decision of upsert_yc_company, without writing)."""
+    if slug in registry_slugs or (company is not None and company.source_list == REGISTRY):
+        return YC_IN_REGISTRY
+    if company is None:
+        return YC_NEW
+    if company.review_status == UNREVIEWED:
+        return YC_UPGRADED
+    if company.tier != core.Tier.T1_STARTUP.value:
+        return YC_TIER_KEPT
+    return YC_REFRESHED
+
+
+def companies_by_slug(session: Session, slugs: Sequence[str]) -> dict[str, Company]:
+    """Existing companies with these slugs (read only)."""
+    if not slugs:
+        return {}
+    rows = session.execute(select(Company).where(Company.slug.in_(set(slugs)))).scalars()
+    return {company.slug: company for company in rows}
 
 
 def add_discovered_company(

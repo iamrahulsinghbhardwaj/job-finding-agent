@@ -96,9 +96,11 @@ Design: [docs/HLD.md](docs/HLD.md)
 
 ## Phase 2 · Startups (weeks 4–5)
 
-- [ ] YC directory ingestion (Algolia; key read fresh each run; hiring, recent batches, 10–500 people, active)
+- [x] YC directory ingestion (Brick 22): `ingest/yc_directory.py`, `python -m jobagent.jobs.yc`; daily; newest 2
+  batches + upcoming relaxed, older batches within 4 years hiring + 10–500; stop rule recorded in `ingest_run`
 - [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
 - [ ] YC job listings adapter (salary, experience, visa fields)
+  - Brick 23 detection order: newest batches first, then remote, India, Europe, then the rest
 - [ ] Startup companies tracked even with zero openings; visa label on roles
 - [x] Migrations: Signal, Outreach, Command, Digest item; company startup fields (Brick 20)
 - [x] Job-alert email source (Brick 21): `adapters/email_alerts.py`, platform `email_alert` (tenant = sender address)
@@ -115,6 +117,8 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [ ] Outreach tracker: drafted → sent → followed_up → replied; one follow-up after 7 days; 5 drafts/day cap
 - [ ] Brick 30: auto-close outreach rows in `followed_up` with no reply after 14 days (starts the 60-day cool-off)
 - [ ] Digest sections: Hot signals, Open roles, Take your shot, Outreach tracker
+  - Tier 1 Startups · Open roles: High in full, top 10 Medium; compact remainder capped at 20 lines
+    (startups only; Tier 1 keeps its uncapped compact list)
 - [ ] **Gate:** first cold email sent from an agent draft
 
 ## Phase 3 · Agents + hardening (weeks 6–8)

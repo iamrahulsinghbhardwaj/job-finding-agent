@@ -21,9 +21,10 @@ src/jobagent/
   adapters/   one module per hiring platform or custom site
   pipeline/   normalize, dedupe, filter, rank, orchestrator
   agents/     discovery, research, suggester (later phases)
+  ingest/     company directories (YC; VC portfolios later) -> companies
   digest/     templates, render, gmail
   db/         SQLAlchemy models, repository functions
-  jobs/       entry points (python -m jobagent.jobs.run)
+  jobs/       entry points (python -m jobagent.jobs.run, jobagent.jobs.yc)
 evals/        ranking evals (label, metrics, run_eval); local tools
 tests/        mirrors src/; fixtures in tests/fixtures/
 companies.yaml   registry; tiers are set by Rahul, never by code

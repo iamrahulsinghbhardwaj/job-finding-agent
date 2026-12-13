@@ -1,0 +1,122 @@
+{
+  "hits": [
+    {
+      "objectID": "271",
+      "name": "Airbnb",
+      "slug": "airbnb",
+      "website": "http://airbnb.com",
+      "one_liner": "Book accommodations around the world.",
+      "batch": "Winter 2009",
+      "team_size": 6132,
+      "status": "Public",
+      "isHiring": false,
+      "all_locations": "San Francisco, CA, USA",
+      "regions": [
+        "United States of America",
+        "America / Canada"
+      ],
+      "industry": "Consumer",
+      "subindustry": "Consumer -> Travel, Leisure and Tourism",
+      "tags": [
+        "Marketplace",
+        "Travel"
+      ]
+    },
+    {
+      "objectID": "531",
+      "name": "DoorDash",
+      "slug": "doordash",
+      "website": "http://doordash.com",
+      "one_liner": "Restaurant delivery.",
+      "batch": "Summer 2013",
+      "team_size": 8600,
+      "status": "Public",
+      "isHiring": true,
+      "all_locations": "San Francisco, CA, USA",
+      "regions": [
+        "United States of America",
+        "America / Canada"
+      ],
+      "industry": "Consumer",
+      "subindustry": "Consumer -> Food and Beverage",
+      "tags": [
+        "Marketplace",
+        "E-commerce"
+      ]
+    },
+    {
+      "objectID": "439",
+      "name": "Coinbase",
+      "slug": "coinbase",
+      "website": "https://www.coinbase.com",
+      "one_liner": "Buy, sell, and manage cryptocurrencies.",
+      "batch": "Summer 2012",
+      "team_size": 6112,
+      "status": "Public",
+      "isHiring": false,
+      "all_locations": "Los Angeles, CA, USA; Remote",
+      "regions": [
+        "United States of America",
+        "America / Canada",
+        "Remote",
+        "Fully Remote"
+      ],
+      "industry": "Fintech",
+      "subindustry": "Fintech -> Banking and Exchange",
+      "tags": [
+        "Crypto / Web3"
+      ]
+    },
+    {
+      "objectID": "1839",
+      "name": "Groww",
+      "slug": "groww",
+      "website": "https://groww.in",
+      "one_liner": "Making financial services simple, transparent and delightful. ",
+      "batch": "Winter 2018",
+      "team_size": 1050,
+      "status": "Public",
+      "isHiring": true,
+      "all_locations": "Bengaluru, KA, India",
+      "regions": [
+        "India",
+        "South Asia"
+      ],
+      "industry": "Fintech",
+      "subindustry": "Fintech -> Asset Management",
+      "tags": [
+        "India",
+        "Investing"
+      ]
+    },
+    {
+      "objectID": "468",
+      "name": "Instacart",
+      "slug": "instacart",
+      "website": "https://www.instacart.com",
+      "one_liner": "Marketplace for grocery delivery and pickup",
+      "batch": "Summer 2012",
+      "team_size": 3000,
+      "status": "Public",
+      "isHiring": true,
+      "all_locations": "San Francisco, CA, USA",
+      "regions": [
+        "United States of America",
+        "America / Canada",
+        "Remote",
+        "Partly Remote"
+      ],
+      "industry": "Consumer",
+      "subindustry": "Consumer -> Food and Beverage",
+      "tags": [
+        "Grocery",
+        "Delivery",
+        "E-commerce"
+      ]
+    }
+  ],
+  "nbHits": 5,
+  "page": 0,
+  "nbPages": 1,
+  "hitsPerPage": 1000
+}
