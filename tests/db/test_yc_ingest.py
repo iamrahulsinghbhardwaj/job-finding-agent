@@ -1,6 +1,7 @@
 """YC directory ingestion against the test database: tier protection, recorded runs, the stop rule."""
 
 import argparse
+import dataclasses
 from datetime import UTC, datetime, time
 from functools import partial
 from typing import Any
@@ -135,6 +136,15 @@ def test_preview_matches_apply_and_writes_nothing(session: Session) -> None:
     apply_companies(session, companies, REGISTRY, applied)
     assert preview.outcomes == applied.outcomes
     assert dict(applied.outcomes) == {"upgraded": 1, "refreshed": 1, "new": 1, "in_registry": 1}
+
+
+def test_apply_stores_and_refreshes_the_hiring_flag(session: Session) -> None:
+    hiring = dataclasses.replace(yc_company("fresh"), is_hiring=True)
+    apply_companies(session, [hiring], REGISTRY, IngestReport())
+    assert get(session, "fresh").is_hiring is True
+    apply_companies(session, [dataclasses.replace(hiring, is_hiring=False)], REGISTRY, IngestReport())
+    session.expire_all()
+    assert get(session, "fresh").is_hiring is False  # stopped hiring: refreshed on the next run
 
 
 # --- recorded runs -----------------------------------------------------------------------------

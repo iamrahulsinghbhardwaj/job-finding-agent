@@ -179,6 +179,18 @@ Reference endpoints:
 
 **YC directory: why the index is queried directly.** ycombinator.com's robots.txt (read 12 Dec 2026) has `User-Agent: *` with `Disallow: /companies?*` and `Allow: /`. The `/companies` page itself is allowed; only its filtered URLs (`/companies?batch=…`) are not. The page is a client-side app: it loads the company list from an Algolia search index, using an app id and a time-limited, read-only search key embedded in the page (`window.AlgoliaOpts`, restricted to the public company indices). So the ingestion fetches robots.txt and `/companies` (both allowed), reads the current key from the page, and asks the same index the page asks, one query per batch, instead of requesting the disallowed filtered page URLs. It runs at low volume within the limits in §12, and it re-checks robots.txt on every ingestion: if `/companies` is ever disallowed, it stops.
 
+**Board detection** (`pipeline/board_detect.py`, Brick 23; no LLM). Most startups host jobs on Greenhouse, Lever or Ashby. For each confirmed Tier 1 Startup with a website and no source, at most `board_detect.per_day` (50) a day:
+- **Pages.** robots.txt first, then the homepage, then up to two careers pages (the homepage's own careers/jobs links, else `/careers` and `/jobs`). A disallowed path is never fetched; a 403 or a challenge page stops the company (`blocked`, not retried automatically).
+- **Redirects** are judged by where they end (`PoliteClient.get_page` returns the final URL): on a board host (Greenhouse, Lever, Ashby) the token is read from the URL and counts as a match by itself (strong evidence); on the company's own site (same host, `www.` or a subdomain) the page is parsed as usual; anywhere else the content is discarded unparsed.
+- **Board links** are read from the raw HTML, scripts included: most careers pages are rendered by JavaScript and carry their board links only in inline JSON, often with escaped slashes (seen on Vercel, Linear and Ramp, 13 Dec 2026). Forms: `boards.greenhouse.io/<t>`, `job-boards.greenhouse.io/<t>`, the Greenhouse embed (`?for=<t>`), `jobs.lever.co/<t>`, `jobs.ashbyhq.com/<t>`, and the boards' API URLs.
+- **Does it belong to the company?** (a) the token resembles the slug, name or website domain; or (b) for Greenhouse, the board's own name (`/v1/boards/<t>`) resembles the company name; or (c) it is the only board linked from the page body, not from a footer, partner, portfolio or investor section. Otherwise `mismatch`, nothing saved.
+- **Validated** with the adapter's `health_check()`: reachable counts, an empty board too (a token that does not exist is a 404 on all three APIs). Two platforms both valid: keep the ones with jobs (both if both have jobs; cross-source dedupe handles overlaps), else the first.
+- **Outcomes** in `board_check`: found (saved as a `source`), not_found and mismatch (retried after `retry_days`, 30), blocked (never automatically), failed (tomorrow), not_started (below).
+- **Order:** older batches first (the YC ingestion keeps only hiring companies of 10–500 people from them, the likeliest to run a board), within them remote, India, Europe, then the rest; then the two newest batches that have started. Within a group, companies hiring now first (`company.is_hiring`, refreshed daily by the YC ingestion), then newest batch first (YC regions are stored on the company too). Found boards are crawled from Brick 24 on.
+- **Upcoming batches are not checked** until their batch starts: they are recorded `not_started` with `retry_after` = the batch start, with no requests made, and do not count toward the daily cap.
+- **Finding (13 Dec 2026):** dry runs over the 50 newest-batch companies (20 Winter/Summer 2027, 30 Fall 2026) found **0 boards**: no page mentioned Greenhouse, Lever or Ashby; only a few linked a careers page; most link an email address, LinkedIn or their YC page. Young startups hire by email and through YC, so the daily cap goes to older, hiring companies first.
+- **Dry run** (`python -m jobagent.jobs.boards --dry-run --limit N`) writes nothing and reads neither `board_check` nor `company.regions` / `company.is_hiring`, so it works before migration 0011 (no retry state, no region or hiring order). Locally it also lists the found boards (company name and board URL); under CI, counts only.
+
 **Incremental crawl.** Every query is scoped (location, engineering category, newest first). Paging stops at the first job ID already in the store, so most runs cost 1–2 requests per company. Full descriptions are fetched only for new jobs that passed the rule filters.
 
 **Politeness.** Per-domain rate limit with a delay between requests, robots.txt respected, no logins, read-only.
@@ -244,7 +256,7 @@ The tables live in one Postgres database; the company row is the hub everything 
 
 | Table | Key fields | Notes |
 | --- | --- | --- |
-| Company | id, name, tier, source_list, india_presence, europe_presence, us_transfer_path, yc_batch, last_round_date, team_size, review_status, website, one_liner, hq_location, niche | Tier set by me (YC-sourced: T1_STARTUP by policy); review_status = unreviewed / confirmed; unreviewed only in the Unreviewed section |
+| Company | id, name, tier, source_list, india_presence, europe_presence, us_transfer_path, yc_batch, last_round_date, team_size, review_status, website, one_liner, hq_location, niche, regions, is_hiring | Tier set by me (YC-sourced: T1_STARTUP by policy); review_status = unreviewed / confirmed; unreviewed only in the Unreviewed section |
 | Source | id, company_id, kind (platform / custom / email_alert / yc), platform, tenant_config (JSON), health_status, last_ok_at, expected_job_count | One company can have several sources |
 | Job | id, company_id, source_id, source_job_id, title, country, city, url, posted_at, min_yoe, visa_label, description_hash, first_seen, last_seen, status | Unique on (company_id, source_job_id) |
 | Ranking | job_id, model, score, fit, reason, ranked_at | One row per job per profile version |
@@ -253,7 +265,10 @@ The tables live in one Postgres database; the company row is the hub everything 
 | Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error | Reply commands; unique per Gmail message, so applied once |
 | Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its job or company; unique per (run_id, number) |
 | Run | id, started_at, finished_at, per_source_counts (JSON), emailed_job_ids, cost_usd | Idempotency + observability |
+| Board check | id, company_id (unique), outcome (found / not_found / mismatch / blocked / failed / not_started), platform, tenant, checked_at, retry_after, attempts, error | Last board-detection outcome per startup; drives the daily cap and retries |
 | Ingest run | id, name (e.g. `yc`), started_at, finished_at, status (running / ok / failed / blocked / unblocked), counts (JSON), error | Company-directory ingestions: daily cadence and the stop rule. Counts and error type only |
+
+`company.is_hiring` is refreshed only for companies the YC run returns; it can stay True after a company stops hiring. Use it only to order board checks, never for ranking, digest content or outreach decisions. Actual openings come from crawled boards.
 
 The CV and preference weights stay out of the public repo. The CV lives in a private Azure Blob container (see §10); preference weights live in a private config loaded at run time.
 
@@ -349,6 +364,12 @@ The permanent rules for building this project live in `CLAUDE.md`; this section 
 - The app id and key are read from the page on every ingestion; never hardcoded, stored or logged
 - **Stop rule:** a 403, a challenge page, or a robots.txt change that disallows `/companies` ends the ingestion, records it as `blocked` and reports it in the run output. Every later run skips YC until I check the site and run `python -m jobagent.jobs.yc --unblock`. No workaround
 
+**Board detection limits**, enforced in `pipeline/board_detect.py`
+- At most `board_detect.per_day` (50) companies a day, shared by both daily runs; 5 at a time; 3 minutes per run at most
+- Per company: robots.txt, at most 3 pages of its own site, and at most 3 board candidates (each one health check, plus the Greenhouse board name when needed)
+- A 403 or challenge page on a company's site: recorded `blocked`, never retried automatically; no workaround
+- Reports and logs carry counts only (by outcome, reason and platform), never names, websites or tokens
+
 **Logging** (Actions logs are public)
 - Counts and ids only: never job titles, descriptions or ranking reasons, CV or profile text, email addresses, subjects or content, tokens or keys, or URLs with a query string (host + path only)
 - `httpx`/`httpx2` and the Google API client log at WARNING; SQLAlchemy engines use `hide_parameters=True`
@@ -415,4 +436,5 @@ Detailed tasks: [TODO.md](../TODO.md).
 | Other cadence (1 Dec 2026) | Twice a day, same schedule as Tier 1 |
 | Scheduler (3 Dec 2026) | Azure Logic App triggers GitHub Actions via workflow_dispatch; it is the only automatic trigger. Final. |
 | YC directory (12 Dec 2026) | Newest 2 started batches + upcoming: active, any size, hiring optional. Older batches within 4 years: active, hiring, 10–500 people. Public Algolia index queried directly at low volume (robots.txt allows `/companies`, disallows only `/companies?*`); a block disables it until cleared by hand |
+| Board detection (13 Dec 2026) | Deterministic (no LLM): a board counts when its token resembles the company, a Greenhouse board's name does, or it is the only board in the page body (not footer/partner/portfolio links). Empty boards count. Two valid platforms: keep those with jobs. Order: older-batch hiring companies (10–500) first, by region (remote, India, Europe, rest), then the two newest started batches; hiring now first within each group; upcoming batches wait for their start date (0 boards found in 50 newest-batch companies). Crawling detected boards is Brick 24 |
 | Cron backup (3 Dec 2026) | Removed cron backup: it hid Logic App failures from the health check. The keep-alive workflow went with it (nothing scheduled left to pause) |

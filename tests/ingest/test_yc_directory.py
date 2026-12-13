@@ -18,13 +18,13 @@ import respx
 from jobagent.core.clock import NaiveDatetimeError
 from jobagent.core.http import USER_AGENT, PoliteClient
 from jobagent.core.models import NewestBatchRules, YcDirectoryConfig
+from jobagent.core.robots import ROBOT_NAME, looks_like_challenge, robots_allows
 from jobagent.db.ingest_runs import is_due
 from jobagent.ingest.yc_directory import (
     INDEX,
     MAX_REQUESTS,
     PAGE_PATH,
     PAGE_URL,
-    ROBOT_NAME,
     ROBOTS_URL,
     Batch,
     Budget,
@@ -35,12 +35,10 @@ from jobagent.ingest.yc_directory import (
     fetch_companies,
     ingest,
     keep_reason,
-    looks_like_challenge,
     niche,
     parse_batch,
     read_algolia_config,
     region_buckets,
-    robots_allows,
     select_batches,
     to_company,
 )
@@ -267,6 +265,14 @@ def test_maps_a_live_hit() -> None:
     assert company.niche == "Asset Management"
     assert company.one_liner
     assert region_buckets(company.regions) == ["india"]
+    assert company.is_hiring is groww["isHiring"]
+
+
+@pytest.mark.parametrize(("value", "expected"), [(True, True), (False, False), (None, None), ("yes", None)])
+def test_maps_the_hiring_flag(value: Any, expected: bool | None) -> None:
+    company = to_company(hit("acme", isHiring=value))
+    assert company is not None
+    assert company.is_hiring is expected
 
 
 def test_every_live_hit_maps() -> None:

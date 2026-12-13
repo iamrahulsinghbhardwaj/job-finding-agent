@@ -12,6 +12,7 @@ from jobagent.core.http import (
     USER_AGENT,
     BlockedError,
     FetchError,
+    Page,
     PoliteClient,
     TransientError,
     _parse_retry_after,  # pyright: ignore[reportPrivateUsage]
@@ -54,6 +55,43 @@ async def client(clock: FakeClock) -> AsyncIterator[PoliteClient]:
 async def test_get_bytes_returns_the_raw_body(client: PoliteClient) -> None:
     respx.get(URL).mock(return_value=httpx.Response(200, content=b"%PDF-\x00\xff"))
     assert await client.get_bytes(URL) == b"%PDF-\x00\xff"
+
+
+@respx.mock
+async def test_get_page_returns_the_final_url_after_a_redirect(client: PoliteClient) -> None:
+    respx.get("https://acme.example/careers").mock(
+        return_value=httpx.Response(301, headers={"Location": "https://jobs.ashbyhq.com/acme"})
+    )
+    respx.get("https://jobs.ashbyhq.com/acme").mock(return_value=httpx.Response(200, text="<p>board</p>"))
+    page = await client.get_page("https://acme.example/careers")
+    assert (page.url, page.text) == ("https://jobs.ashbyhq.com/acme", "<p>board</p>")
+
+
+@respx.mock
+async def test_get_page_without_a_redirect_keeps_the_url(client: PoliteClient) -> None:
+    respx.get(URL).mock(return_value=httpx.Response(200, text="ok"))
+    assert await client.get_page(URL) == Page(url=URL, text="ok")
+
+
+@respx.mock
+async def test_get_page_retries_like_get_text(client: PoliteClient, clock: FakeClock) -> None:
+    route = respx.get(URL).mock(side_effect=[httpx.Response(503), httpx.Response(200, text="ok")])
+    assert (await client.get_page(URL)).text == "ok"
+    assert (route.call_count, len(clock.sleeps)) == (2, 1)
+    stats = client.stats()["api.example.com"]
+    assert (stats.requests, stats.retries, stats.errors) == (2, 1, 0)
+    respx.get(OTHER_URL).mock(return_value=httpx.Response(403))
+    with pytest.raises(BlockedError):
+        await client.get_page(OTHER_URL)
+
+
+@respx.mock
+async def test_get_page_shares_the_per_domain_delay(clock: FakeClock) -> None:
+    respx.get(URL).mock(return_value=httpx.Response(200, text="ok"))
+    async with PoliteClient(min_delay=1.0, clock=clock, sleep=clock.sleep) as polite:
+        await polite.get_text(URL)
+        await polite.get_page(URL)
+    assert clock.sleeps == [1.0]
 
 
 # --- retries -------------------------------------------------------------------

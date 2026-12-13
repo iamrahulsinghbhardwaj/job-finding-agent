@@ -70,6 +70,12 @@ class Company(Base):
     one_liner: Mapped[str | None] = mapped_column(Text)
     hq_location: Mapped[str | None] = mapped_column(String(200))
     niche: Mapped[str | None] = mapped_column(String(100))  # short label, e.g. "payments infra"
+    # YC directory region labels ("India", "Remote", ...): orders board detection (pipeline/board_detect)
+    regions: Mapped[list[str]] = mapped_column(ARRAY(String(60)), server_default=text("'{}'"))
+    # YC directory hiring flag (None: unknown). is_hiring is refreshed only for companies the YC run
+    # returns; it can stay True after a company stops hiring. Use it only to order board checks, never
+    # for ranking, digest content or outreach decisions. Actual openings come from crawled boards.
+    is_hiring: Mapped[bool | None]
 
 
 class Source(Base):
@@ -333,4 +339,29 @@ class IngestRun(Base):
     finished_at: Mapped[datetime | None]
     status: Mapped[str] = mapped_column(String(10), server_default=text("'running'"))
     counts: Mapped[Json] = mapped_column(server_default=_EMPTY_JSON)
+    error: Mapped[str | None] = mapped_column(Text)
+
+
+class BoardCheck(Base):
+    """The last board-detection outcome for one company (pipeline/board_detect). retry_after: when to
+    look again; None means never automatically (found, or blocked by the site). error: type and host."""
+
+    __tablename__ = "board_check"
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('found', 'not_found', 'mismatch', 'blocked', 'failed', 'not_started')",
+            name="outcome",
+        ),
+        UniqueConstraint("company_id"),
+        Index("ix_board_check_checked_at", "checked_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("company.id", ondelete="CASCADE"))
+    outcome: Mapped[str] = mapped_column(String(12))
+    platform: Mapped[str | None] = mapped_column(String(30))
+    tenant: Mapped[str | None] = mapped_column(String(200))
+    checked_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    retry_after: Mapped[datetime | None]
+    attempts: Mapped[int] = mapped_column(server_default=text("1"))
     error: Mapped[str | None] = mapped_column(Text)

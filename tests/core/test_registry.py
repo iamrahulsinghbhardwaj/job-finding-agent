@@ -2,8 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from jobagent.core.models import Platform, SourceStatus, Tier, YcDirectoryConfig
-from jobagent.core.registry import RegistryError, load_registry, load_search_specs, load_yc_directory
+from jobagent.core.models import BoardDetectConfig, Platform, SourceStatus, Tier, YcDirectoryConfig
+from jobagent.core.registry import (
+    RegistryError,
+    load_board_detect,
+    load_registry,
+    load_search_specs,
+    load_yc_directory,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -186,3 +192,34 @@ def test_bad_yc_directory_fails(tmp_path: Path, body: str, message: str) -> None
     path.write_text(body)
     with pytest.raises(RegistryError, match=message):
         load_yc_directory(path)
+
+
+# --- board_detect ------------------------------------------------------------------------------
+
+
+def test_committed_board_detect_config() -> None:
+    assert load_board_detect(REPO_ROOT / "companies.yaml") == BoardDetectConfig(per_day=50, retry_days=30)
+
+
+def test_board_detect_absent_is_off_and_empty_uses_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "companies.yaml"
+    path.write_text("companies: []\n")
+    assert load_board_detect(path) is None
+    path.write_text("board_detect: {}\n")
+    assert load_board_detect(path) == BoardDetectConfig()
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("board_detect: [50]\n", "must be a mapping"),
+        ("board_detect: {per_day: -1}\n", "per_day"),
+        ("board_detect: {retry_days: 0}\n", "retry_days"),
+        ("board_detect: {per_week: 5}\n", "per_week"),
+    ],
+)
+def test_bad_board_detect_fails(tmp_path: Path, body: str, message: str) -> None:
+    path = tmp_path / "companies.yaml"
+    path.write_text(body)
+    with pytest.raises(RegistryError, match=message):
+        load_board_detect(path)

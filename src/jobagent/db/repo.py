@@ -192,7 +192,7 @@ YC_REFRESHED = "refreshed"
 YC_UPGRADED = "upgraded"  # was unreviewed: now confirmed T1_STARTUP
 YC_TIER_KEPT = "tier_kept"  # confirmed with another tier (set by hand): tier and status untouched
 YC_IN_REGISTRY = "in_registry"  # a companies.yaml company: not touched at all
-_YC_FIELDS = ("website", "one_liner", "yc_batch", "team_size", "hq_location", "niche")
+_YC_FIELDS = ("website", "one_liner", "yc_batch", "team_size", "is_hiring", "hq_location", "niche")
 
 
 def upsert_yc_company(
@@ -207,6 +207,8 @@ def upsert_yc_company(
     team_size: int | None = None,
     hq_location: str | None = None,
     niche: str | None = None,
+    regions: Sequence[str] = (),
+    is_hiring: bool | None = None,
 ) -> str:
     """Upsert one company from the YC directory; returns the outcome (YC_* above).
 
@@ -215,18 +217,20 @@ def upsert_yc_company(
     - new: confirmed T1_STARTUP, source_list "yc";
     - unreviewed (a suggested tier, not mine): upgraded to confirmed T1_STARTUP;
     - confirmed with another tier (I changed it): tier and status kept;
-    - details: refreshed daily on rows the YC directory added (team size grows); on other rows only
-      empty fields are filled.
+    - details (regions and is_hiring too): refreshed daily on rows the YC directory added (team size
+      grows, hiring starts and stops); on other rows only empty fields are filled.
     """
     company = session.execute(select(Company).where(Company.slug == slug)).scalar_one_or_none()
     outcome = yc_outcome(company, slug, registry_slugs)
     if outcome == YC_IN_REGISTRY:
         return outcome
     details = {"website": website, "one_liner": one_liner, "yc_batch": yc_batch, "team_size": team_size}
-    details |= {"hq_location": hq_location, "niche": niche}
+    details |= {"is_hiring": is_hiring, "hq_location": hq_location, "niche": niche}
+    region_list = sorted({r[:60] for r in regions if r})
     if company is None:
         company = Company(slug=slug, name=name, tier=core.Tier.T1_STARTUP.value, source_list=YC, **details)
         company.review_status = CONFIRMED
+        company.regions = region_list
         session.add(company)
         session.flush()
         return outcome
@@ -237,6 +241,8 @@ def upsert_yc_company(
         value = details[field]
         if value is not None and (refresh or getattr(company, field) is None):
             setattr(company, field, value)
+    if region_list and (refresh or not company.regions):
+        company.regions = region_list
     if outcome == YC_UPGRADED:
         company.tier = core.Tier.T1_STARTUP.value
         company.review_status = CONFIRMED

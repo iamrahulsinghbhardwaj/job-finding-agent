@@ -100,6 +100,15 @@ class _DomainState:
     stats: DomainStats = field(default_factory=DomainStats)
 
 
+@dataclass(frozen=True)
+class Page:
+    """A text response and the URL it finally came from (after redirects). The URL may carry a
+    query string: never log it whole (safe_url)."""
+
+    url: str
+    text: str
+
+
 class PoliteClient:
     def __init__(
         self,
@@ -149,6 +158,11 @@ class PoliteClient:
 
     async def get_text(self, url: str, params: Params = None) -> str:
         return (await self._get(url, params)).text
+
+    async def get_page(self, url: str, params: Params = None) -> Page:
+        """Like get_text, plus the final URL after redirects (same retries and rate limit)."""
+        response = await self._get(url, params)
+        return Page(url=str(response.url), text=response.text)
 
     async def get_bytes(self, url: str, params: Params = None) -> bytes:
         """Raw body, for binary files such as the CV PDF."""
