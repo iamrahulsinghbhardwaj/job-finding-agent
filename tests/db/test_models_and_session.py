@@ -46,6 +46,7 @@ def test_tables_and_key_constraints() -> None:
         "outreach",
         "command",
         "digest_item",
+        "ingest_run",
     }
     assert "uq_job_company_id_source_job_id" in {c.name for c in tables["job"].constraints}  # dedupe key
     assert "uq_ranking_job_id_effective_profile_hash" in {c.name for c in tables["ranking"].constraints}
@@ -61,7 +62,7 @@ def test_jsonb_columns() -> None:
 
 def test_single_migration_head() -> None:
     script = ScriptDirectory.from_config(Config(str(REPO_ROOT / "alembic.ini")))
-    assert script.get_heads() == ["0009"]
+    assert script.get_heads() == ["0010"]
 
 
 def test_migrations_form_one_straight_chain() -> None:

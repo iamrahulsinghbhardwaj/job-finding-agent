@@ -314,3 +314,23 @@ class DigestItem(Base):
     number: Mapped[int]
     kind: Mapped[str] = mapped_column(String(10))
     ref_id: Mapped[int]
+
+
+class IngestRun(Base):
+    """One company-directory ingestion (name "yc"). status: running -> ok | failed | blocked, plus
+    "unblocked": a marker row written when I clear a block on purpose (jobs.yc --unblock).
+    A "blocked" latest row stops the ingestion until then. counts and error are safe for logs."""
+
+    __tablename__ = "ingest_run"
+    __table_args__ = (
+        CheckConstraint("status IN ('running', 'ok', 'failed', 'blocked', 'unblocked')", name="status"),
+        Index("ix_ingest_run_name_started_at", "name", "started_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(30))
+    started_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    finished_at: Mapped[datetime | None]
+    status: Mapped[str] = mapped_column(String(10), server_default=text("'running'"))
+    counts: Mapped[Json] = mapped_column(server_default=_EMPTY_JSON)
+    error: Mapped[str | None] = mapped_column(Text)

@@ -1,4 +1,5 @@
-"""Load and validate the company registry (companies.yaml): companies and per-tier search scope."""
+"""Load and validate the company registry (companies.yaml): companies, per-tier search scope, and the
+company directories (YC) that add Tier 1 Startups."""
 
 from collections import defaultdict
 from pathlib import Path
@@ -7,7 +8,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from jobagent.core.models import Company, SearchSpec, Tier
+from jobagent.core.models import Company, SearchSpec, Tier, YcDirectoryConfig
 
 
 class RegistryError(ValueError):
@@ -44,6 +45,27 @@ def load_search_specs(path: Path) -> dict[Tier, SearchSpec]:
             problems = "; ".join(f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors())
             raise RegistryError(f"{path}: search.{tier.value}: {problems}") from None
     return specs
+
+
+def load_yc_directory(path: Path) -> YcDirectoryConfig | None:
+    """Parse `directories.yc`; None when the block is absent (YC ingestion is then off)."""
+    directories = _read_yaml(path).get("directories")
+    if directories is None:
+        return None
+    if not isinstance(directories, dict):
+        raise RegistryError(f"{path}: 'directories:' must be a mapping")
+    unknown = set(directories) - {"yc"}
+    if unknown:
+        raise RegistryError(f"{path}: directories: unknown entries {sorted(map(str, unknown))}")
+    if directories.get("yc") is None:
+        return None
+    try:
+        return YcDirectoryConfig.model_validate(directories["yc"])
+    except ValidationError as exc:
+        problems = "; ".join(
+            f"{'.'.join(str(p) for p in e['loc']) or 'yc'}: {e['msg']}" for e in exc.errors()
+        )
+        raise RegistryError(f"{path}: directories.yc: {problems}") from None
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:

@@ -170,3 +170,32 @@ class NormalizedJob(_Model):
     description_text: str = Field(default="", repr=False)  # see RawJob; never logged
     min_yoe: int | None = Field(default=None, ge=0, le=50)  # None = unknown (the YOE rule passes it)
     max_yoe: int | None = Field(default=None, ge=0, le=50)  # only for an explicit range
+
+
+class NewestBatchRules(_Model):
+    """Rules for the newest YC batches: freshly funded, tracked with or without openings."""
+
+    any_size: bool = True
+    hiring_required: bool = False
+
+
+class YcDirectoryConfig(_Model):
+    """companies.yaml `directories.yc`: which YC companies become Tier 1 Startups (HLD §4).
+
+    The `newest_batches` most recent batches that have started, plus any upcoming batch, use
+    `newest_rules` (active; by default any size, hiring optional). Older batches within
+    `batch_years` use the strict rules: active, hiring, and a team size within `team_size`.
+    """
+
+    cadence_hours: int = Field(default=24, ge=1, le=336)
+    batch_years: int = Field(default=4, ge=1, le=20)
+    team_size: tuple[int, int] = (10, 500)
+    newest_batches: int = Field(default=2, ge=0, le=8)
+    newest_rules: NewestBatchRules = Field(default_factory=NewestBatchRules)
+
+    @model_validator(mode="after")
+    def _team_size_is_a_range(self) -> Self:
+        low, high = self.team_size
+        if not 0 <= low <= high:
+            raise ValueError("team_size must be [low, high] with 0 <= low <= high")
+        return self
