@@ -5,11 +5,15 @@ whitespace from strings, so bad registry entries or adapter output fail loudly a
 """
 
 from enum import StrEnum
-from typing import Annotated, Any, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 NonEmptyStr = Annotated[str, Field(min_length=1)]
+# How the board says the role is worked; None: the board does not say.
+WorkplaceType = Literal["remote", "hybrid", "onsite"]
+PAY_TEXT_MAX = 200
+SECONDARY_LOCATIONS_MAX = 1000
 
 
 class _Model(BaseModel):
@@ -121,6 +125,14 @@ class RawJob(_Model):
     description_text: str = Field(default="", repr=False)
     min_yoe: int | None = Field(default=None, ge=0, le=50)
     max_yoe: int | None = Field(default=None, ge=0, le=50)  # only for an explicit range ("2-12+ years")
+    # As the board gives them. Display only: never part of a job's identity, its country or any filter.
+    workplace_type: WorkplaceType | None = None
+    pay_text: str | None = Field(
+        default=None, max_length=PAY_TEXT_MAX
+    )  # e.g. "$150K - $275K • Offers Equity"
+    # Other locations of a multi-location posting, "; "-joined. Kept apart from location_raw on purpose:
+    # country, the Tier 1 location filter, dedupe and the digest section come from location_raw only.
+    secondary_locations: str = Field(default="", max_length=SECONDARY_LOCATIONS_MAX)
 
 
 class JobDetail(_Model):
@@ -170,6 +182,9 @@ class NormalizedJob(_Model):
     description_text: str = Field(default="", repr=False)  # see RawJob; never logged
     min_yoe: int | None = Field(default=None, ge=0, le=50)  # None = unknown (the YOE rule passes it)
     max_yoe: int | None = Field(default=None, ge=0, le=50)  # only for an explicit range
+    workplace_type: WorkplaceType | None = None  # see RawJob; display only
+    pay_text: str | None = Field(default=None, max_length=PAY_TEXT_MAX)  # see RawJob; display only
+    secondary_locations: str = Field(default="", max_length=SECONDARY_LOCATIONS_MAX)  # see RawJob
 
 
 class NewestBatchRules(_Model):

@@ -211,3 +211,39 @@ async def test_search_min_yoe_matches_details(source: LeverSource, board: list[d
         assert job.description_text == _description_text(job.raw)  # the ranker needs no extra request
     assert any(job.min_yoe is not None for job in jobs)
     assert all(job.description_text for job in jobs)
+
+
+# --- workplace and pay (Brick 24; display only) ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fields", "workplace", "pay"),
+    [
+        ({"workplaceType": "onsite"}, "onsite", None),
+        ({"workplaceType": "remote"}, "remote", None),
+        ({"workplaceType": "unspecified"}, None, None),
+        (
+            {"salaryRange": {"currency": "USD", "interval": "per-year-salary", "min": 120000, "max": 160000}},
+            "hybrid",
+            f"USD 120,000 {chr(0x2013)} 160,000 per year",
+        ),
+        (
+            {"salaryRange": {"currency": "EUR", "interval": "per-month-salary", "min": 5000, "max": 5000}},
+            "hybrid",
+            "EUR 5,000 per month",
+        ),
+        ({"salaryRange": {"currency": "USD", "min": "lots", "max": 1}}, "hybrid", None),
+    ],
+)
+@respx.mock
+async def test_workplace_and_pay(
+    source: LeverSource,
+    board: list[dict[str, Any]],
+    fields: dict[str, Any],
+    workplace: str | None,
+    pay: str | None,
+) -> None:
+    item = copy.deepcopy(board[0]) | {"workplaceType": "hybrid"} | fields
+    mock_board([item])
+    jobs = [job async for job in source.search(SPEC, frozenset())]
+    assert (jobs[0].workplace_type, jobs[0].pay_text) == (workplace, pay)

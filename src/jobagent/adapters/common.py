@@ -2,11 +2,13 @@
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from selectolax.lexbor import LexborHTMLParser
+
+from jobagent.core.models import PAY_TEXT_MAX, SECONDARY_LOCATIONS_MAX
 
 # Block-level boundaries become line breaks; inline tags (<b>, <a>, <span>) stay within a line.
 
@@ -50,6 +52,20 @@ def html_to_text(html: str) -> str:
         return ""
     lines = (line.strip() for line in root.text(separator="").splitlines())
     return "\n".join(line for line in lines if line)
+
+
+def pay_text(value: Any) -> str | None:
+    """A board's pay summary, whitespace cleaned and cut to PAY_TEXT_MAX; None when empty."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join(value.replace("\xa0", " ").split())
+    return text[:PAY_TEXT_MAX] or None
+
+
+def joined_locations(values: Iterable[Any]) -> str:
+    """Distinct non-empty location strings, "; "-joined, cut to SECONDARY_LOCATIONS_MAX."""
+    names = [" ".join(v.split()) for v in values if isinstance(v, str) and v.strip()]
+    return "; ".join(dict.fromkeys(names))[:SECONDARY_LOCATIONS_MAX]
 
 
 MAX_YOE = 50

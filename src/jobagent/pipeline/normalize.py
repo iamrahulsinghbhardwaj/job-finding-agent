@@ -108,6 +108,10 @@ def normalize(raw: RawJob, *, source: str) -> NormalizedJob:
         description_text=raw.description_text,
         min_yoe=raw.min_yoe,
         max_yoe=raw.max_yoe,
+        # The board's own value; a board that says nothing (Greenhouse) but lists "Remote": remote.
+        workplace_type=raw.workplace_type or ("remote" if location.remote else None),
+        pay_text=raw.pay_text,
+        secondary_locations=raw.secondary_locations,
     )
 
 

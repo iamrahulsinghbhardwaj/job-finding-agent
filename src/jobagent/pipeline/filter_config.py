@@ -22,6 +22,11 @@ TIER_COUNTRIES: dict[Tier, frozenset[str] | None] = {
     Tier.OTHER: frozenset({"IN"}),
 }
 
+# Where I can apply without a visa question (startup jobs: rank order now, the digest's "Can apply"
+# subsection later): India, the Europe hubs, and remote roles that include India ("Remote - India"
+# parses to IN). A bare "Remote" names no country, so it is not counted.
+CAN_APPLY_COUNTRIES = frozenset({"IN"}) | EUROPE_HUB_COUNTRIES
+
 REMOTE_UNSPECIFIED_LABEL = "Remote (unspecified)"  # digest label for startup jobs with bare "Remote"
 
 # --- title -------------------------------------------------------------------------------------
