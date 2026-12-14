@@ -104,9 +104,29 @@ Design: [docs/HLD.md](docs/HLD.md)
   the two newest started batches; hiring now (`company.is_hiring`, refreshed daily) first within each group;
   upcoming batches wait for their start date (`not_started`); outcomes in `board_check` (0 boards in the 50
   newest-batch companies checked on 13 Dec 2026)
-- [ ] Brick 24: crawl the detected boards (DB sources of Tier 1 Startups), before the YC listings adapter
+- [x] Startup board crawl (Brick 24): `pipeline/startup_boards.py`, `db/startup_boards.py`,
+  `python -m jobagent.jobs.startups --dry-run`; the boards board detection saved, crawled with the existing adapters
+  in the same crawl step; 150 boards a run, oldest-crawled first, 300 s, one worker per platform host (all Ashby
+  boards share one API host); gone/other company 3 runs in a row: stale, back to detection; 403: blocked, host
+  stopped; `job.workplace_type`, `job.pay_text`, `job.secondary_locations` (display only, migration 0012); rank
+  budget: companies.yaml jobs, then startup jobs that can be applied to, then the rest
+- [ ] Brick 26: Tier 1 Startups "Open roles" digest section (before the YC listings adapter)
+  - Two subsections: "Can apply" (India, Europe hubs, remote including India: `filter.can_apply`) and
+    "Outreach only" (everything else)
+  - High in full, top 10 Medium; compact remainder capped at 20 lines (startups only; Tier 1 keeps its uncapped
+    compact list). Show workplace type and pay text
 - [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
-- [ ] YC job listings adapter (salary, experience, visa fields)
+- [ ] Brick 27: YC job listings adapter, `adapters/yc_jobs.py` (salary, experience, visa fields)
+  - Source: `ycombinator.com/companies/<slug>/jobs` (public; robots.txt allows it). ONE live fetch of one company
+    with open roles; check embedded JSON (Inertia `data-page`) vs HTML; trimmed fixture; stop on a login wall or 403
+  - JobSource, platform `yc`, tenant = YC slug, full_listing; job id = YC's numeric id; URL = the YC job page, never
+    the Work at a Startup apply link (login)
+  - RawJob gains optional salary_min/max/currency, visa_text, role_type (min_yoe/max_yoe exist); carried on
+    NormalizedJob. No salary columns here: they come with the visa-label brick
+  - Duplicates (`pipeline/dedupe.py`): same company + canonical title + country, DIFFERENT sources only. The
+    company's own board record wins; fill only its empty fields (salary, visa text, yoe) from YC. No richness
+    score. A job already known wins over a new duplicate. Same-source and no-country jobs are never merged
+  - Tests on the fixture, including a company with zero jobs (derived from the same page)
 - [ ] Startup companies tracked even with zero openings; visa label on roles
 - [x] Migrations: Signal, Outreach, Command, Digest item; company startup fields (Brick 20)
 - [x] Job-alert email source (Brick 21): `adapters/email_alerts.py`, platform `email_alert` (tenant = sender address)
@@ -122,9 +142,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [ ] Reply-command parser: `draft N`, `skip N reason`, `snooze N`, `confirm N tier`
 - [ ] Outreach tracker: drafted → sent → followed_up → replied; one follow-up after 7 days; 5 drafts/day cap
 - [ ] Brick 31: auto-close outreach rows in `followed_up` with no reply after 14 days (starts the 60-day cool-off)
-- [ ] Digest sections: Hot signals, Open roles, Take your shot, Outreach tracker
-  - Tier 1 Startups · Open roles: High in full, top 10 Medium; compact remainder capped at 20 lines
-    (startups only; Tier 1 keeps its uncapped compact list)
+- [ ] Digest sections: Hot signals, Take your shot, Outreach tracker (Open roles: Brick 26)
 - [ ] **Gate:** first cold email sent from an agent draft
 
 ## Phase 3 · Agents + hardening (weeks 6–8)

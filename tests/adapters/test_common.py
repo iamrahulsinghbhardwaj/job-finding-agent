@@ -6,6 +6,8 @@ from jobagent.adapters.common import (
     extract_min_yoe,
     extract_yoe,
     html_to_text,
+    joined_locations,
+    pay_text,
     schema_hash,
     to_iso3,
 )
@@ -121,3 +123,23 @@ def test_html_to_text_keeps_inline_and_breaks_blocks() -> None:
 def test_schema_hash_ignores_order_and_values() -> None:
     assert schema_hash({"a": 1, "b": 2}) == schema_hash({"b": "x", "a": None})
     assert schema_hash({"a": 1}) != schema_hash({"a": 1, "c": 3})
+
+
+def test_pay_text_cleans_and_caps() -> None:
+    assert (
+        pay_text(" $150K \u2013\xa0$275K   \u2022 Offers Equity ")
+        == "$150K \u2013 $275K \u2022 Offers Equity"
+    )
+    assert pay_text("") is None
+    assert pay_text("   ") is None
+    assert pay_text(None) is None
+    assert pay_text(150000) is None
+    assert len(pay_text("x" * 500) or "") == 200
+
+
+def test_joined_locations() -> None:
+    assert (
+        joined_locations(["New York City", " Seattle ", "", None, "New York City", 3])
+        == "New York City; Seattle"
+    )
+    assert joined_locations([]) == ""

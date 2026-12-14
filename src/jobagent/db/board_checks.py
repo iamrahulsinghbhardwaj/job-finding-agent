@@ -22,7 +22,9 @@ MISMATCH = "mismatch"
 BLOCKED = "blocked"
 FAILED = "failed"
 NOT_STARTED = "not_started"  # an upcoming YC batch: not checked (no requests) until the batch starts
-OUTCOMES = (FOUND, NOT_FOUND, MISMATCH, BLOCKED, FAILED, NOT_STARTED)
+STALE = "stale"  # a found board that failed 3 crawls in a row (pipeline/startup_boards): look again later
+OUTCOMES = (FOUND, NOT_FOUND, MISMATCH, BLOCKED, FAILED, NOT_STARTED, STALE)
+SOURCE_STALE = "stale"  # source.status of such a board: not crawled, and no longer "has a source"
 FAILED_RETRY = timedelta(days=1)  # a timeout or 5xx: try again tomorrow
 MAX_ERROR = 300
 
@@ -49,7 +51,8 @@ def candidates(
     with_state=False (dry runs) reads neither board_check nor company.regions / is_hiring, so it
     works before migration 0011: no retry state (every startup without a source), no regions, no
     hiring flag."""
-    has_source = exists().where(Source.company_id == Company.id)
+    # A stale board does not count: the company goes back to detection once its retry_after is due.
+    has_source = exists().where(Source.company_id == Company.id, Source.status != SOURCE_STALE)
     columns = [Company.id, Company.slug, Company.name, Company.website, Company.yc_batch]
     filters = [
         Company.tier == Tier.T1_STARTUP.value,
@@ -93,7 +96,7 @@ def checked_today(session: Session, now: datetime) -> int:
 
 def retry_after(outcome: str, now: datetime, retry_days: int) -> datetime | None:
     """When to look again: never automatically for found and blocked (a block is for me to check)."""
-    if outcome in (NOT_FOUND, MISMATCH):
+    if outcome in (NOT_FOUND, MISMATCH, STALE):
         return now + timedelta(days=retry_days)
     if outcome == FAILED:
         return now + FAILED_RETRY
@@ -139,8 +142,15 @@ def record(
 
 
 def save_source(session: Session, company_id: int, platform: Platform, tenant: str) -> None:
-    """A detected board becomes an active platform source (crawled from Brick 24 on)."""
+    """A detected board becomes an active platform source (crawled by pipeline/startup_boards). The
+    same board found again after going stale is made active again, its failure count reset; an
+    active or blocked source is left as it is."""
     stmt = pg_insert(Source).values(
         company_id=company_id, kind="platform", platform=platform.value, tenant=tenant, status="active"
     )
-    session.execute(stmt.on_conflict_do_nothing(constraint="uq_source_company_id_platform_tenant"))
+    stmt = stmt.on_conflict_do_update(
+        constraint="uq_source_company_id_platform_tenant",
+        set_={"status": "active", "failed_runs": 0, "blocked_reason": None},
+        where=Source.status == SOURCE_STALE,
+    )
+    session.execute(stmt)

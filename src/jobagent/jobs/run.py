@@ -20,6 +20,7 @@ import logging
 import sys
 from collections import Counter
 from collections.abc import Callable, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -50,14 +51,16 @@ from jobagent.core.registry import (
 )
 from jobagent.core.settings import Settings
 from jobagent.core.tokens import TokenizerError, ensure_encoding_file, load_tokenizer
+from jobagent.db import startup_boards as board_store
 from jobagent.db.session import make_engine
 from jobagent.digest.gmail import GmailMailer, Mailer, missing_gmail_settings
 from jobagent.digest.render import write_digest
 from jobagent.digest.select import Digest, select_digest
 from jobagent.digest.send import deliver, reconcile
 from jobagent.ingest.yc_directory import ingest_if_due
+from jobagent.pipeline import startup_boards as startup_boards_
 from jobagent.pipeline.board_detect import run_detection
-from jobagent.pipeline.crawl import CrawlResult, SourceOutcome, crawl
+from jobagent.pipeline.crawl import CrawlResult, SourceOutcome, StartupCrawl, crawl
 from jobagent.pipeline.filter import FilterReport, filter_jobs
 from jobagent.pipeline.normalize import NormalizeStats
 from jobagent.pipeline.profile import CvError, OverridesError, ProfileError, ProfileSync, ensure_profile
@@ -208,12 +211,25 @@ def format_top(run: RankRun, n: int = TOP_JOBS) -> str:
     return "\n".join(lines)
 
 
-def format_filter(report: FilterReport, passed_new: Counter[str]) -> str:
-    """Counts only: safe for public logs."""
+def format_filter(
+    report: FilterReport, passed_new: Counter[str], startup_slugs: AbstractSet[str] = frozenset()
+) -> str:
+    """Counts only: safe for public logs. Startup-board companies share one row (up to 150 of them)."""
     rows = [
         (slug, f"{n:,}", f"{report.after[slug]:,}", f"{passed_new[slug]:,}")
         for slug, n in report.before.items()
+        if slug not in startup_slugs
     ]
+    startups = [slug for slug in report.before if slug in startup_slugs]
+    if startups:
+        rows.append(
+            (
+                f"startup boards ({len(startups)})",
+                f"{sum(report.before[s] for s in startups):,}",
+                f"{sum(report.after[s] for s in startups):,}",
+                f"{sum(passed_new[s] for s in startups):,}",
+            )
+        )
     lines = ["", "rule filter", *_table(FILTER_COLUMNS, rows)]
     lines += [
         "",
@@ -239,6 +255,8 @@ class RunOutput:
     profile: ProfileSync | None = None
     yc_note: str | None = None  # the YC directory step (counts only)
     board_note: str | None = None  # the board-detection step (counts only)
+    startup_note: str | None = None  # the startup-board crawl (counts only)
+    startup_slugs: frozenset[str] = frozenset()  # companies crawled through startup boards
 
 
 @dataclass(frozen=True)
@@ -296,6 +314,51 @@ def board_step(
     return BoardStep(config, slugs)
 
 
+@dataclass(frozen=True)
+class StartupStep:
+    """The startup-board crawl in a full, sending run, or why it is skipped."""
+
+    registry_slugs: frozenset[str]
+    retry_days: int
+    skip: str | None = None
+    limit: int = startup_boards_.MAX_BOARDS_PER_RUN
+
+
+def startup_step(
+    config: BoardDetectConfig | None, companies: list[Company], *, dry_run: bool, partial: bool
+) -> StartupStep:
+    slugs = frozenset(c.slug for c in companies)
+    retry_days = (config or BoardDetectConfig()).retry_days
+    if dry_run:
+        skip = "startup boards: skipped (dry run; see python -m jobagent.jobs.startups)"
+        return StartupStep(slugs, retry_days, skip=skip)
+    if partial:
+        return StartupStep(slugs, retry_days, skip="startup boards: skipped (--company run)")
+    return StartupStep(slugs, retry_days)
+
+
+def _startup_crawl(session: Session, step: StartupStep | None) -> tuple[StartupCrawl | None, str | None]:
+    """The boards for this run's crawl, or a note (skipped / failed). A failure never stops the run."""
+    if step is None:
+        return None, None
+    if step.skip:
+        return None, step.skip
+    try:
+        found, bad_slugs = board_store.boards(session, step.registry_slugs)
+        session.commit()
+    except Exception as exc:  # e.g. the database before migration 0012: the crawl still runs
+        session.rollback()
+        return None, f"startup boards: failed: {type(exc).__name__}"
+    report = startup_boards_.StartupReport(total=len(found), bad_slugs=bad_slugs)
+    boards = startup_boards_.take(found, step.limit)
+    return StartupCrawl(boards, report, now=now_utc(), retry_days=step.retry_days), None
+
+
+def startup_companies(startups: StartupCrawl | None) -> list[Company]:
+    """One Company per startup crawled (a company with two boards appears once)."""
+    return list({b.company.slug: b.company for b in (startups.boards if startups else ())}.values())
+
+
 async def _board_step(session: Session, http: PoliteClient, step: BoardStep | None) -> str | None:
     """Up to the day's cap, after the YC step and before the crawl. A failure is a note only."""
     if step is None:
@@ -321,13 +384,26 @@ async def _run(
     settings: Settings,
     yc: YcStep | None = None,
     boards: BoardStep | None = None,
+    startup: StartupStep | None = None,
 ) -> RunOutput:
     async with PoliteClient() as http:  # open for the whole run: ranking may call get_details
         yc_note = await _yc_step(session, http, yc)
         board_note = await _board_step(session, http, boards)
-        result = await crawl(session, companies, specs, http=http)
+        startups, startup_note = _startup_crawl(session, startup)
+        result = await crawl(session, companies, specs, http=http, startups=startups)
+        extra = startup_companies(startups)
+        companies = companies + [c for c in extra if c.slug not in {k.slug for k in companies}]
         survivors, report, passed_new = filter_run(result, companies)
-        output = RunOutput(result, survivors, report, passed_new, yc_note=yc_note, board_note=board_note)
+        output = RunOutput(
+            result,
+            survivors,
+            report,
+            passed_new,
+            yc_note=yc_note,
+            board_note=board_note,
+            startup_note=result.startup.summary() if result.startup else startup_note,
+            startup_slugs=frozenset(c.slug for c in extra),
+        )
         missing = [name.upper() for name in RANK_SETTINGS if getattr(settings, name) is None]
         if missing:
             return _with(output, rank_note=f"ranking skipped: missing {', '.join(missing)}")
@@ -420,7 +496,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             partial = bool(args.company)
             yc = yc_step(yc_config, all_companies, dry_run=args.dry_run, partial=partial)
             boards = board_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
-            output = asyncio.run(_run(session, companies, specs, settings, yc, boards))
+            startup = startup_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
+            output = asyncio.run(_run(session, companies, specs, settings, yc, boards, startup))
             if output.profile is not None:
                 digest_lines, digest_code = digest_step(
                     session,
@@ -431,11 +508,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
     finally:
         engine.dispose()
-    for note in (output.yc_note, output.board_note):
+    for note in (output.yc_note, output.board_note, output.startup_note):
         if note:
             print(note)
     print(format_summary(output.crawl))
-    print(format_filter(output.report, output.passed_new))
+    print(format_filter(output.report, output.passed_new, output.startup_slugs))
     if output.rank is not None and output.ledger is not None:
         print(format_rank(output.rank, output.ledger))
         if not in_ci():

@@ -42,6 +42,7 @@ from jobagent.db import board_checks
 from jobagent.db.board_checks import BLOCKED, FAILED, FOUND, MISMATCH, NOT_FOUND, Candidate
 from jobagent.ingest.yc_directory import REGIONS, parse_batch
 from jobagent.pipeline.crawl import describe_error
+from jobagent.pipeline.names import MIN_MATCH, normalize, resembles
 
 log = logging.getLogger(__name__)
 
@@ -79,8 +80,6 @@ _SECTIONS = ("footer", "partner", "portfolio", "investor")
 _SECTION_CSS = ", ".join(["footer"] + [f"[class*={w} i], [id*={w} i]" for w in _SECTIONS])
 _CAREERS_WORDS = ("careers", "career", "jobs", "join-us", "joinus", "join", "hiring", "work-with-us")
 _ESCAPES = (("\\/", "/"), ("\\u002F", "/"), ("\\u002f", "/"), ("&#x2F;", "/"), ("&#47;", "/"))
-_NORMAL = re.compile(r"[^a-z0-9]")
-_MIN_MATCH = 3
 
 
 class SiteBlockedError(Exception):
@@ -198,24 +197,12 @@ def careers_paths(html: str, root: str) -> list[str]:
 # --- does a board belong to the company? -------------------------------------------------------
 
 
-def normalize(text: str) -> str:
-    return _NORMAL.sub("", text.lower())
-
-
 def company_keys(candidate: Candidate) -> list[str]:
     """Normalized forms of the company: slug, name, and the website's domain label."""
     host = _bare_host(urlsplit(candidate.website).hostname or "")
     label = host.split(".")[0] if host else ""
     keys = [normalize(candidate.slug), normalize(candidate.name), normalize(label)]
-    return [k for k in dict.fromkeys(keys) if len(k) >= _MIN_MATCH]
-
-
-def resembles(text: str | None, keys: Iterable[str]) -> bool:
-    """Equal, or one contains the other, after normalizing (at least 3 characters each)."""
-    value = normalize(text or "")
-    if len(value) < _MIN_MATCH:
-        return False
-    return any(value == key or value in key or key in value for key in keys)
+    return [k for k in dict.fromkeys(keys) if len(k) >= MIN_MATCH]
 
 
 # --- one company -------------------------------------------------------------------------------

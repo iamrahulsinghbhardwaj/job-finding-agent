@@ -12,6 +12,11 @@
 Staleness: a batch is `complete` (missing jobs get a missed run) only when the source returns
 its whole listing in one search (full_listing) AND the fetch finished without error.
 
+Startup boards (pipeline/startup_boards, optional): the boards board detection saved, fetched in
+the same step (one worker per platform host, one shared time budget) and stored the same way. Their
+outcomes are kept apart from the registry's (`startup_outcomes`), so the per-company table stays
+readable; their crawl state (rotation, failures, stale, blocked) is recorded as they are stored.
+
 Paged sources: each source's QueryLedger (which queries are backfilled) is loaded from the DB,
 updated by the adapter during the search (even one cut short by a timeout) and saved in the
 same savepoint as the jobs, so the ledger never claims pages that were not stored.
@@ -19,9 +24,11 @@ same savepoint as the jobs, so the ledger never claims pages that were not store
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -32,6 +39,9 @@ from jobagent.core.contracts import JobSource, QueryLedger
 from jobagent.core.http import FetchError, PoliteClient
 from jobagent.core.models import Company, NormalizedJob, RawJob, SearchSpec, SourceConfig, SourceStatus, Tier
 from jobagent.db import repo
+from jobagent.db import startup_boards as board_store
+from jobagent.db.startup_boards import StartupBoard
+from jobagent.pipeline import startup_boards as boards_
 from jobagent.pipeline.normalize import NormalizeStats, normalize_all, source_key
 
 SOURCE_TIMEOUT = 120.0  # default seconds per source; SourceConfig.timeout_seconds overrides it
@@ -83,6 +93,19 @@ class CrawlResult:
     # source_key -> the source that searched this run (get_details needs the same instance: Amazon
     # serves details from its last search). Valid only while the crawl's PoliteClient is open.
     sources: dict[str, JobSource] = field(default_factory=dict)
+    startup_outcomes: list[SourceOutcome] = field(default_factory=list)
+    startup: boards_.StartupReport | None = None  # None: startup boards were not crawled this run
+
+
+@dataclass(frozen=True)
+class StartupCrawl:
+    """The startup boards to crawl this run (already capped, oldest-crawled first)."""
+
+    boards: Sequence[StartupBoard]
+    report: boards_.StartupReport  # total and bad_slugs filled in; the crawl adds the rest
+    now: datetime
+    retry_days: int
+    budget_seconds: float = boards_.RUN_BUDGET
 
 
 @dataclass(frozen=True)
@@ -110,6 +133,7 @@ async def crawl(
     http: PoliteClient,
     build: BuildSource = build_source,
     source_timeout: float = SOURCE_TIMEOUT,
+    startups: StartupCrawl | None = None,
 ) -> CrawlResult:
     """Run one crawl. Commits as it goes (the Run row, then each source, then the counts)."""
     run_id = repo.start_run(session)
@@ -125,14 +149,33 @@ async def crawl(
             known = repo.known_job_ids(session, source_id)
             ledger = QueryLedger(backfilled=repo.backfilled_queries(session, source_id))
             plans.append(_Plan(company, config, source_id, known, ledger))
+    startup_plans = [
+        _Plan(
+            b.company,
+            b.config,
+            b.source_id,
+            repo.known_job_ids(session, b.source_id),
+            QueryLedger(backfilled=repo.backfilled_queries(session, b.source_id)),
+        )
+        for b in (startups.boards if startups else ())
+    ]
     session.commit()
 
-    fetched = await asyncio.gather(
+    registry_fetch = asyncio.gather(
         *(
             _fetch(plan, specs[plan.company.tier], http, build, plan.config.timeout_seconds or source_timeout)
             for plan in plans
         )
     )
+    startup_fetch = fetch_startup_boards(
+        startup_plans,
+        specs[Tier.T1_STARTUP],
+        http,
+        build,
+        budget_seconds=startups.budget_seconds if startups else 0.0,
+        source_timeout=source_timeout,
+    )
+    fetched, startup_fetched = await asyncio.gather(registry_fetch, startup_fetch)
 
     new_ids: set[int] = set()
     jobs: list[CrawledJob] = []
@@ -146,11 +189,133 @@ async def crawl(
         if result.source is not None and result.error is None:
             sources[source_key(plan.config)] = result.source
 
-    repo.finish_run(session, run_id, {o.source: o.counts() for o in outcomes})
+    startup_outcomes: list[SourceOutcome] = []
+    if startups is not None:
+        for plan, kind, result in startup_fetched:
+            stored = _store_startup(session, run_id, plan, kind, result, startups)
+            session.commit()
+            if stored is None:
+                continue
+            new_ids |= stored.new_job_ids
+            startup_outcomes.append(stored.outcome)
+            jobs += stored.jobs
+            if result is not None and result.source is not None and result.error is None:
+                sources[source_key(plan.config)] = result.source
+
+    counts = {o.source: o.counts() for o in outcomes + startup_outcomes}
+    repo.finish_run(session, run_id, counts)
     session.commit()
     return CrawlResult(
-        run_id=run_id, outcomes=outcomes, new_job_ids=frozenset(new_ids), jobs=jobs, sources=sources
+        run_id=run_id,
+        outcomes=outcomes,
+        new_job_ids=frozenset(new_ids),
+        jobs=jobs,
+        sources=sources,
+        startup_outcomes=startup_outcomes,
+        startup=startups.report if startups else None,
     )
+
+
+StartupFetched = tuple[_Plan, str, "_Fetched | None"]
+
+
+async def fetch_startup_boards(
+    plans: Sequence[_Plan],
+    spec: SearchSpec,
+    http: PoliteClient,
+    build: BuildSource,
+    *,
+    budget_seconds: float,
+    source_timeout: float = SOURCE_TIMEOUT,
+    clock: Callable[[], float] = time.monotonic,
+) -> list[StartupFetched]:
+    """(plan, kind, fetched) per plan, in plan order. One worker per platform host goes through its
+    boards in order; past the budget a board is WAITING, after a block on its host HOST_STOPPED
+    (neither fetched: result None)."""
+    deadline = clock() + budget_seconds
+    results: dict[int, tuple[str, _Fetched | None]] = {}
+    queues: dict[str, list[_Plan]] = {}
+    for plan in plans:
+        queues.setdefault(plan.config.platform.value, []).append(plan)
+
+    async def worker(queue: Sequence[_Plan]) -> None:
+        stopped = False
+        for plan in queue:
+            left = deadline - clock()
+            if stopped:
+                results[plan.source_id] = (boards_.HOST_STOPPED, None)
+            elif left <= 0:
+                results[plan.source_id] = (boards_.WAITING, None)
+            else:
+                kind, fetched = await _fetch_board(plan, spec, http, build, min(source_timeout, left))
+                results[plan.source_id] = (kind, fetched)
+                stopped = kind == boards_.BLOCKED
+
+    await asyncio.gather(*(worker(queue) for queue in queues.values()))
+    return [(plan, *results[plan.source_id]) for plan in plans]
+
+
+async def preview_startup_boards(
+    boards: Sequence[StartupBoard],
+    spec: SearchSpec,
+    http: PoliteClient,
+    build: BuildSource = build_source,
+    *,
+    budget_seconds: float = boards_.RUN_BUDGET,
+) -> list[StartupFetched]:
+    """Fetch boards for a dry run: no stored state read (known ids, ledgers), nothing written."""
+    plans = [_Plan(b.company, b.config, b.source_id, frozenset(), QueryLedger()) for b in boards]
+    return await fetch_startup_boards(plans, spec, http, build, budget_seconds=budget_seconds)
+
+
+async def _fetch_board(
+    plan: _Plan, spec: SearchSpec, http: PoliteClient, build: BuildSource, seconds: float
+) -> tuple[str, _Fetched]:
+    raws: list[RawJob] = []
+    try:
+        source = build(plan.company, plan.config, http)
+        async with asyncio.timeout(seconds):
+            async for job in source.search(spec, plan.known, plan.ledger):
+                raws.append(job)
+    except Exception as exc:  # isolation: one board must never stop the others
+        return boards_.classify(exc), _Fetched(raws, full_listing=False, error=describe_error(exc))
+    if boards_.other_company(plan.config.platform, raws, plan.company, plan.config.tenant):
+        return boards_.MISMATCH, _Fetched(
+            [], full_listing=False, error="mismatch: board lists another company"
+        )
+    return boards_.OK, _Fetched(raws, full_listing=source.full_listing, error=None, source=source)
+
+
+def _store_startup(
+    session: Session, run_id: int, plan: _Plan, kind: str, result: "_Fetched | None", startups: StartupCrawl
+) -> "_Stored | None":
+    """Store one startup board's fetch and record its crawl state. None: not fetched this run."""
+    report = startups.report
+    report.kinds[kind] += 1
+    if result is None:
+        return None
+    report.selected += 1
+    board = StartupBoard(plan.company, plan.config, plan.source_id)
+    if kind in (boards_.OK, boards_.TRANSIENT):
+        stored = _store(session, run_id, plan, result)
+        report.jobs += len(result.raws)
+        report.empty += kind == boards_.OK and not result.raws
+        board_store.record_crawled(session, plan.source_id, startups.now, ok=kind == boards_.OK)
+        return stored
+    error = result.error or kind
+    with session.begin_nested():
+        repo.record_dead_letter(session, run_id=run_id, source_id=plan.source_id, error=error)
+    if kind == boards_.BLOCKED:
+        board_store.record_blocked(session, board, startups.now, retry_days=startups.retry_days, error=error)
+    else:  # gone or another company
+        went_stale = board_store.record_failure(
+            session, board, startups.now, retry_days=startups.retry_days, error=error
+        )
+        report.went_stale += went_stale
+    outcome = SourceOutcome(
+        plan.company.slug, source_key(plan.config), blocked=kind == boards_.BLOCKED, errors=1
+    )
+    return _Stored(outcome, set(), [])
 
 
 async def _fetch(

@@ -191,6 +191,17 @@ Reference endpoints:
 - **Finding (13 Dec 2026):** dry runs over the 50 newest-batch companies (20 Winter/Summer 2027, 30 Fall 2026) found **0 boards**: no page mentioned Greenhouse, Lever or Ashby; only a few linked a careers page; most link an email address, LinkedIn or their YC page. Young startups hire by email and through YC, so the daily cap goes to older, hiring companies first.
 - **Dry run** (`python -m jobagent.jobs.boards --dry-run --limit N`) writes nothing and reads neither `board_check` nor `company.regions` / `company.is_hiring`, so it works before migration 0011 (no retry state, no region or hiring order). Locally it also lists the found boards (company name and board URL); under CI, counts only.
 
+**Startup board crawl** (`pipeline/startup_boards.py`, `db/startup_boards.py`, Brick 24). The boards board detection saved are crawled in the same crawl step as companies.yaml, with the same adapters, upsert and staleness rules; companies.yaml crawling is unchanged.
+- **Which boards:** active Greenhouse, Lever and Ashby sources of confirmed Tier 1 Startups outside companies.yaml. At most **150 a run**, **oldest-crawled first** (never crawled first), inside one **300 s budget**; boards not reached are first in line next run. Two runs a day crawl every board at least daily up to 300 boards (about 190 expected once detection has covered the 774 YC companies).
+- **Why those numbers:** each board is one request, and every Ashby board (most startup boards: all 5 found so far) goes to the same API host, which PoliteClient spaces at least 1 s apart. 150 Ashby boards take about 150 to 225 s; Greenhouse and Lever run in parallel on their own hosts. The crawl itself takes about 35 s today and board detection at most 180 s, so the job stays far inside its 20 minutes.
+- **One worker per platform host** goes through its boards one at a time, so a block stops that host at once.
+- **Failures:** a 404/410, or a Greenhouse board whose jobs name another company (`company_name`; Lever and Ashby jobs carry no company name), adds 1 to `source.failed_runs`; a good fetch (an empty board too) resets it. At **3 in a row** the source goes `stale`, its active jobs go stale, and `board_check` says `stale` with `retry_after` = now + `retry_days`, so board detection looks at the company again (finding the same board makes the source active again). Timeouts and 5xx leave the count alone (dead_letter as usual).
+- **A 403 or block** marks the source `blocked` (type, host and date) and `board_check` `blocked` (no automatic retry), closes its jobs, and stops its host for the rest of the run (for Ashby: every Ashby board). No workarounds.
+- **Kept from the boards (display only):** `job.workplace_type` (remote / hybrid / onsite: Ashby `workplaceType`/`isRemote`, Lever `workplaceType`; Greenhouse says nothing, so only "Remote" in the location sets it), `job.pay_text` (Ashby's pay summary when the board shows pay, Lever's `salaryRange`; structured salary comes with the visa-label brick) and `job.secondary_locations` (Ashby `secondaryLocations`). Secondary locations are kept **apart** from `location_raw`: the job id, the country, the Tier 1 location filter, dedupe, the digest section and the "already emailed" check see exactly what they saw before.
+- **Ranking order:** every survivor is ranked; the token budget goes to companies.yaml jobs first, then startup jobs that can be applied to (India, Europe hubs, remote including India), then other startup jobs. What the budget cannot cover gets the rule score now and an LLM ranking in a later run.
+- **Digest:** startup jobs are stored and ranked but not emailed yet: the digest selects Tier 1 only (India, Europe). The Tier 1 Startups "Open roles" section is Brick 26.
+- **Dry run** (`python -m jobagent.jobs.startups --dry-run [--limit N]`) fetches the boards and prints each one's job count (company slug, platform, count); it writes nothing and reads no column added by migration 0012. The main `run --dry-run` and `--company` runs skip the startup crawl.
+
 **Incremental crawl.** Every query is scoped (location, engineering category, newest first). Paging stops at the first job ID already in the store, so most runs cost 1–2 requests per company. Full descriptions are fetched only for new jobs that passed the rule filters.
 
 **Politeness.** Per-domain rate limit with a delay between requests, robots.txt respected, no logins, read-only.
@@ -257,15 +268,15 @@ The tables live in one Postgres database; the company row is the hub everything 
 | Table | Key fields | Notes |
 | --- | --- | --- |
 | Company | id, name, tier, source_list, india_presence, europe_presence, us_transfer_path, yc_batch, last_round_date, team_size, review_status, website, one_liner, hq_location, niche, regions, is_hiring | Tier set by me (YC-sourced: T1_STARTUP by policy); review_status = unreviewed / confirmed; unreviewed only in the Unreviewed section |
-| Source | id, company_id, kind (platform / custom / email_alert / yc), platform, tenant_config (JSON), health_status, last_ok_at, expected_job_count | One company can have several sources |
-| Job | id, company_id, source_id, source_job_id, title, country, city, url, posted_at, min_yoe, visa_label, description_hash, first_seen, last_seen, status | Unique on (company_id, source_job_id) |
+| Source | id, company_id, kind (platform / custom / email_alert / yc), platform, tenant_config (JSON), status (active / blocked / stale), health_status, last_ok_at, expected_job_count, last_crawled_at, failed_runs | One company can have several sources; last_crawled_at and failed_runs drive the startup board crawl |
+| Job | id, company_id, source_id, source_job_id, title, country, city, url, posted_at, min_yoe, visa_label, workplace_type, pay_text, secondary_locations, description_hash, first_seen, last_seen, status | Unique on (company_id, source_job_id); workplace_type, pay_text and secondary_locations are display only (identity, country and filters use location_raw) |
 | Ranking | job_id, model, score, fit, reason, ranked_at | One row per job per profile version |
 | Signal | id, company_id, kind (new_batch / first_eng_post / team_growth / new_role / funding / launch), occurred_at, detail, url, dedupe_key | Drives Hot signals and suggestions. Unique on (company_id, kind, dedupe_key): batch / job id / "to:<size reached>" / url |
 | Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed), gmail_draft_id, brief_json, drafted_at, followed_up_at, last_action_at, cool_off_until | One open row per company (partial unique index); drafts only; the daily cap counts first drafts and follow-ups |
 | Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error | Reply commands; unique per Gmail message, so applied once |
 | Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its job or company; unique per (run_id, number) |
 | Run | id, started_at, finished_at, per_source_counts (JSON), emailed_job_ids, cost_usd | Idempotency + observability |
-| Board check | id, company_id (unique), outcome (found / not_found / mismatch / blocked / failed / not_started), platform, tenant, checked_at, retry_after, attempts, error | Last board-detection outcome per startup; drives the daily cap and retries |
+| Board check | id, company_id (unique), outcome (found / not_found / mismatch / blocked / failed / not_started / stale), platform, tenant, checked_at, retry_after, attempts, error | Last board-detection outcome per startup; drives the daily cap and retries |
 | Ingest run | id, name (e.g. `yc`), started_at, finished_at, status (running / ok / failed / blocked / unblocked), counts (JSON), error | Company-directory ingestions: daily cadence and the stop rule. Counts and error type only |
 
 `company.is_hiring` is refreshed only for companies the YC run returns; it can stay True after a company stops hiring. Use it only to order board checks, never for ranking, digest content or outreach decisions. Actual openings come from crawled boards.
@@ -370,6 +381,12 @@ The permanent rules for building this project live in `CLAUDE.md`; this section 
 - A 403 or challenge page on a company's site: recorded `blocked`, never retried automatically; no workaround
 - Reports and logs carry counts only (by outcome, reason and platform), never names, websites or tokens
 
+**Startup board crawl limits**, enforced in `pipeline/startup_boards.py` and `pipeline/crawl.py`
+- At most 150 boards a run, oldest-crawled first; 300 s for all of them; one request per board (the whole board in one response)
+- One worker per platform host; a 403 stops that host for the rest of the run and blocks the board for good; no workaround
+- Gone (404/410) or another company 3 runs in a row: stale, back to board detection after `retry_days`
+- Reports and logs carry counts and company slugs only, never board tokens, job titles or URLs
+
 **Logging** (Actions logs are public)
 - Counts and ids only: never job titles, descriptions or ranking reasons, CV or profile text, email addresses, subjects or content, tokens or keys, or URLs with a query string (host + path only)
 - `httpx`/`httpx2` and the Google API client log at WARNING; SQLAlchemy engines use `hide_parameters=True`
@@ -437,4 +454,5 @@ Detailed tasks: [TODO.md](../TODO.md).
 | Scheduler (3 Dec 2026) | Azure Logic App triggers GitHub Actions via workflow_dispatch; it is the only automatic trigger. Final. |
 | YC directory (12 Dec 2026) | Newest 2 started batches + upcoming: active, any size, hiring optional. Older batches within 4 years: active, hiring, 10–500 people. Public Algolia index queried directly at low volume (robots.txt allows `/companies`, disallows only `/companies?*`); a block disables it until cleared by hand |
 | Board detection (13 Dec 2026) | Deterministic (no LLM): a board counts when its token resembles the company, a Greenhouse board's name does, or it is the only board in the page body (not footer/partner/portfolio links). Empty boards count. Two valid platforms: keep those with jobs. Order: older-batch hiring companies (10–500) first, by region (remote, India, Europe, rest), then the two newest started batches; hiring now first within each group; upcoming batches wait for their start date (0 boards found in 50 newest-batch companies). Crawling detected boards is Brick 24 |
+| Startup board crawl (14 Dec 2026) | 150 boards a run, oldest-crawled first, 300 s, one worker per platform host (all Ashby boards share one API host and its rate limit). Gone or another company 3 runs in a row: stale and back to detection; 403: blocked, host stopped. Workplace type, pay text and secondary locations stored for display only, never in identity, country, filters or dedupe. Ranking budget: companies.yaml jobs, then startup jobs that can be applied to, then the rest. Startup jobs are not emailed until the Open roles section (Brick 26) |
 | Cron backup (3 Dec 2026) | Removed cron backup: it hid Logic App failures from the health check. The keep-alive workflow went with it (nothing scheduled left to pause) |

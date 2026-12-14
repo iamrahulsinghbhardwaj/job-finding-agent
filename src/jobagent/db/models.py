@@ -88,7 +88,8 @@ class Source(Base):
     platform: Mapped[str] = mapped_column(String(30))
     tenant: Mapped[str] = mapped_column(String(200))
     tenant_config: Mapped[Json] = mapped_column(server_default=_EMPTY_JSON)
-    status: Mapped[str] = mapped_column(String(20), server_default=text("'active'"))  # active / blocked
+    # active / blocked / stale (a startup board gone 3 runs in a row: back to board detection)
+    status: Mapped[str] = mapped_column(String(20), server_default=text("'active'"))
     blocked_reason: Mapped[str | None] = mapped_column(Text)
     health_status: Mapped[str | None] = mapped_column(String(20))
     last_ok_at: Mapped[datetime | None]
@@ -96,6 +97,9 @@ class Source(Base):
     raw_sample: Mapped[Json | None]  # one recent listing, for debugging schema changes
     # per-query state of paged sources, e.g. {"backfilled": ["|IND|software-development"]}
     crawl_state: Mapped[Json] = mapped_column(server_default=_EMPTY_JSON)
+    # Startup boards (pipeline/startup_boards): rotation, and consecutive gone/other-company runs
+    last_crawled_at: Mapped[datetime | None]
+    failed_runs: Mapped[int] = mapped_column(server_default=text("0"))
 
 
 class Run(Base):
@@ -136,6 +140,10 @@ class Job(Base):
     min_yoe: Mapped[int | None]
     max_yoe: Mapped[int | None]  # only for an explicit range ("2-12+ years")
     visa_label: Mapped[str | None] = mapped_column(String(50))
+    # As the board gives them; display only (identity, country, filters and dedupe use location_raw)
+    workplace_type: Mapped[str | None] = mapped_column(String(10))  # remote / hybrid / onsite
+    pay_text: Mapped[str | None] = mapped_column(String(200))
+    secondary_locations: Mapped[str | None] = mapped_column(Text)
     description_hash: Mapped[str | None] = mapped_column(String(64))
     # Plain-text description, stored for filter survivors only (ranking, evals re-ranking). Never logged.
     description_text: Mapped[str | None] = mapped_column(Text)
@@ -344,12 +352,13 @@ class IngestRun(Base):
 
 class BoardCheck(Base):
     """The last board-detection outcome for one company (pipeline/board_detect). retry_after: when to
-    look again; None means never automatically (found, or blocked by the site). error: type and host."""
+    look again; None means never automatically (found, or blocked by the site). error: type and host.
+    stale: a found board that failed 3 crawls in a row (pipeline/startup_boards): detected again later."""
 
     __tablename__ = "board_check"
     __table_args__ = (
         CheckConstraint(
-            "outcome IN ('found', 'not_found', 'mismatch', 'blocked', 'failed', 'not_started')",
+            "outcome IN ('found', 'not_found', 'mismatch', 'blocked', 'failed', 'not_started', 'stale')",
             name="outcome",
         ),
         UniqueConstraint("company_id"),

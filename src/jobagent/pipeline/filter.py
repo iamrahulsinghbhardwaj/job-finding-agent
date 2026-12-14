@@ -76,6 +76,11 @@ def passes(job: NormalizedJob, company: Company) -> tuple[bool, str]:
     return True, location
 
 
+def can_apply(job: NormalizedJob) -> bool:
+    """Any of the job's countries is India or a Europe hub (see cfg.CAN_APPLY_COUNTRIES)."""
+    return any(country in cfg.CAN_APPLY_COUNTRIES for country in job.countries)
+
+
 def is_prefiltered(job: NormalizedJob, company: Company) -> bool:
     """The job came from one of the company's sources marked prefiltered in companies.yaml."""
     return any(config.prefiltered and source_key(config) == job.source for config in company.sources)

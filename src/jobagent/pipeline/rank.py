@@ -28,11 +28,11 @@ from sqlalchemy.orm import Session
 
 from jobagent.core import llm
 from jobagent.core.contracts import JobSource
-from jobagent.core.models import Company, NormalizedJob
+from jobagent.core.models import Company, NormalizedJob, Tier
 from jobagent.core.tokens import Tokenizer, count, truncate
 from jobagent.db import repo
 from jobagent.pipeline import filter_config as cfg
-from jobagent.pipeline.filter import passes, with_details, words
+from jobagent.pipeline.filter import can_apply, passes, with_details, words
 from jobagent.pipeline.profile import ProfileSync
 from jobagent.pipeline.profile_schema import CandidateProfile
 
@@ -344,6 +344,16 @@ async def rank_jobs(
     return list(await asyncio.gather(*(one(item) for item in inputs)))
 
 
+def rank_priority(job: NormalizedJob, company: Company) -> int:
+    """Who gets the token budget first: 0 every non-startup tier (Tier 1 and Other, from
+    companies.yaml), 1 startup jobs I can apply to (India, Europe hubs, remote including India),
+    2 other startup jobs. rank_jobs reserves budget in input order, so later groups get what is left;
+    the rest get the rule score now and an LLM ranking in a later run."""
+    if company.tier is not Tier.T1_STARTUP:
+        return 0
+    return 1 if can_apply(job) else 2
+
+
 @dataclass(frozen=True)
 class RankRun:
     ranked: list[Ranked]
@@ -389,6 +399,7 @@ async def rank_survivors(
         session, (job_id for job_id, _ in live), profile.effective_hash, exclude_model=RULE_MODEL
     )
     todo = [(job_id, job) for job_id, job in live if job_id not in ranked]
+    todo.sort(key=lambda item: rank_priority(item[1], companies[item[1].company_slug]))  # stable
     report.candidates = len(todo)
 
     inputs: list[RankInput] = []

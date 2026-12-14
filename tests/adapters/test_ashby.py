@@ -229,3 +229,76 @@ async def test_search_min_yoe_matches_details(source: AshbySource, board: dict[s
         assert job.description_text == detail.description_text  # the ranker needs no extra request
     assert any(job.min_yoe is not None for job in jobs)
     assert all(job.description_text for job in jobs)
+
+
+# --- workplace, pay and secondary locations (Brick 24; display only) ------------------------------
+
+REVION_URL = "https://api.ashbyhq.com/posting-api/job-board/revion"
+
+
+@respx.mock
+async def test_revion_live_board_keeps_location_workplace_and_pay(http: PoliteClient) -> None:
+    revion = Company(
+        slug="revion",
+        name="Revion",
+        tier="T1_STARTUP",  # pyright: ignore[reportArgumentType]
+        india_presence=False,
+        europe_presence=False,
+        us_transfer_path=False,
+        sources=[{"platform": "ashby", "tenant": "revion"}],  # pyright: ignore[reportArgumentType]
+    )
+    respx.get(REVION_URL, params={"includeCompensation": "true"}).mock(
+        return_value=httpx.Response(200, json=load_fixture("ashby_revion.json"))
+    )
+    jobs = [job async for job in AshbySource(revion, revion.sources[0], http).search(SPEC, frozenset())]
+    assert len(jobs) == 1
+    job = jobs[0]
+    assert (job.title, job.location_raw) == ("Founding Engineer", "New York City")
+    dash, bullet = chr(0x2013), chr(0x2022)  # the board's own typography
+    assert (job.workplace_type, job.pay_text) == ("onsite", f"$150K {dash} $275K {bullet} Offers Equity")
+    assert job.secondary_locations == ""
+    assert job.has_description
+
+
+@respx.mock
+async def test_secondary_locations_are_kept_apart_from_location_raw(
+    source: AshbySource, board: dict[str, Any]
+) -> None:
+    mock_board(board)
+    jobs = {job.source_job_id: job async for job in source.search(SPEC, frozenset())}
+    item = next(j for j in board["jobs"] if j.get("secondaryLocations") and j.get("isListed") is not False)
+    job = jobs[item["id"]]
+    assert job.location_raw == item["location"]  # unchanged: country, filters and dedupe use it alone
+    assert job.secondary_locations == "; ".join(s["location"] for s in item["secondaryLocations"])
+
+
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        ({"workplaceType": "OnSite"}, "onsite"),
+        ({"workplaceType": "Hybrid"}, "hybrid"),
+        ({"workplaceType": "Remote"}, "remote"),
+        ({"workplaceType": None, "isRemote": True}, "remote"),
+        ({"workplaceType": None, "isRemote": False}, None),
+        ({"workplaceType": "Elsewhere", "isRemote": None}, None),
+    ],
+)
+@respx.mock
+async def test_workplace_type(
+    source: AshbySource, board: dict[str, Any], fields: dict[str, Any], expected: str | None
+) -> None:
+    item = copy.deepcopy(board["jobs"][0]) | {"isListed": True} | fields
+    mock_board(with_jobs(board, [item]))
+    jobs = [job async for job in source.search(SPEC, frozenset())]
+    assert jobs[0].workplace_type == expected
+
+
+@respx.mock
+async def test_pay_only_when_the_board_shows_it(source: AshbySource, board: dict[str, Any]) -> None:
+    shown = copy.deepcopy(board["jobs"][0]) | {"isListed": True, "id": "a"}
+    hidden = copy.deepcopy(shown) | {"id": "b", "shouldDisplayCompensationOnJobPostings": False}
+    none = copy.deepcopy(shown) | {"id": "c", "compensation": None}
+    mock_board(with_jobs(board, [shown, hidden, none]))
+    pay = {job.source_job_id: job.pay_text async for job in source.search(SPEC, frozenset())}
+    assert pay["a"] == shown["compensation"]["compensationTierSummary"]
+    assert (pay["b"], pay["c"]) == (None, None)

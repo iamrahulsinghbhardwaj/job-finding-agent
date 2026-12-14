@@ -5,7 +5,11 @@ so there is no separate details endpoint: get_details() reuses the last board re
 
 Ordering uses `publishedAt` (the response is not sorted). Ids are UUID strings, so ties break
 on the id as text. Jobs with isListed=false are hidden from the public board and skipped.
-Unknown boards return 200 with no jobs rather than 404; health_check reports that as not ok.
+Unknown boards return 404 (checked live, Dec 2026); health_check reports an empty board as not ok.
+
+Kept for display (never identity or filters): workplaceType (or isRemote), the pay summary when the
+board shows pay, and secondaryLocations, stored apart from location_raw so the country, the Tier 1
+location filter and dedupe see exactly what they saw before.
 """
 
 from collections.abc import AsyncIterator
@@ -15,7 +19,14 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from jobagent.adapters.common import extract_yoe, html_to_text, schema_hash, years_fields
+from jobagent.adapters.common import (
+    extract_yoe,
+    html_to_text,
+    joined_locations,
+    pay_text,
+    schema_hash,
+    years_fields,
+)
 from jobagent.core.contracts import QueryLedger
 from jobagent.core.http import BlockedError, FetchError, PoliteClient
 from jobagent.core.models import Company, HealthReport, JobDetail, RawJob, SearchSpec, SourceConfig
@@ -23,6 +34,7 @@ from jobagent.core.models import Company, HealthReport, JobDetail, RawJob, Searc
 BASE_URL = "https://api.ashbyhq.com/posting-api/job-board"
 PARAMS = {"includeCompensation": "true"}
 _OLDEST = datetime.min.replace(tzinfo=UTC)
+_WORKPLACE = {"remote": "remote", "hybrid": "hybrid", "onsite": "onsite"}
 
 
 class AshbySource:
@@ -98,8 +110,30 @@ class AshbySource:
                 "posted_at": item.get("publishedAt"),
                 "raw": item,
                 **_years(item),
+                "workplace_type": _workplace(item),
+                "pay_text": _pay(item),
+                "secondary_locations": joined_locations(
+                    s.get("location") for s in item.get("secondaryLocations") or [] if isinstance(s, dict)
+                ),
             }
         )
+
+
+def _workplace(item: dict[str, Any]) -> str | None:
+    value = item.get("workplaceType")
+    if isinstance(value, str) and value.replace("-", "").replace("_", "").lower() in _WORKPLACE:
+        return _WORKPLACE[value.replace("-", "").replace("_", "").lower()]
+    return "remote" if item.get("isRemote") is True else None
+
+
+def _pay(item: dict[str, Any]) -> str | None:
+    """The board's own pay summary, only when the company shows pay on its postings."""
+    compensation = item.get("compensation") or {}
+    if item.get("shouldDisplayCompensationOnJobPostings") is False or not isinstance(compensation, dict):
+        return None
+    return pay_text(
+        compensation.get("compensationTierSummary") or compensation.get("scrapeableCompensationSalarySummary")
+    )
 
 
 def _years(item: dict[str, Any]) -> dict[str, Any]:

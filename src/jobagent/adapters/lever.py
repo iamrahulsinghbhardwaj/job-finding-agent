@@ -6,6 +6,8 @@ so keyword/country filtering happens later in the pipeline.
 Ordering uses `createdAt` (milliseconds since epoch, fixed at posting time), so the stop-at rule
 is not fooled by edits. Lever ids are UUID strings, so ties break on the id as text.
 The response is not sorted, so we sort it ourselves.
+
+Kept for display (never identity or filters): workplaceType and salaryRange.
 """
 
 from collections.abc import AsyncIterator
@@ -15,7 +17,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from jobagent.adapters.common import extract_yoe, html_to_text, schema_hash, years_fields
+from jobagent.adapters.common import extract_yoe, html_to_text, pay_text, schema_hash, years_fields
 from jobagent.core.contracts import QueryLedger
 from jobagent.core.http import BlockedError, FetchError, PoliteClient
 from jobagent.core.models import Company, HealthReport, JobDetail, RawJob, SearchSpec, SourceConfig
@@ -23,6 +25,8 @@ from jobagent.core.models import Company, HealthReport, JobDetail, RawJob, Searc
 BASE_URL = "https://api.lever.co/v0/postings"
 PARAMS = {"mode": "json"}
 _OLDEST = datetime.min.replace(tzinfo=UTC)
+_WORKPLACE = ("remote", "hybrid", "onsite")  # Lever also sends "unspecified": None
+_INTERVALS = {"per-year-salary": "per year", "per-month-salary": "per month", "per-hour-wage": "per hour"}
 
 
 class LeverSource:
@@ -89,8 +93,26 @@ class LeverSource:
                 "posted_at": _from_epoch_ms(item.get("createdAt")),
                 "raw": item,
                 **_years(item),  # the list has full descriptions
+                "workplace_type": item.get("workplaceType")
+                if item.get("workplaceType") in _WORKPLACE
+                else None,
+                "pay_text": _pay(item.get("salaryRange")),
             }
         )
+
+
+def _pay(salary: Any) -> str | None:
+    """ "USD 120,000 - 160,000 per year" from Lever's salaryRange; None when absent or malformed."""
+    if not isinstance(salary, dict):
+        return None
+    low, high = salary.get("min"), salary.get("max")
+    if not all(isinstance(v, int | float) and not isinstance(v, bool) and v >= 0 for v in (low, high)):
+        return None
+    amount = f"{low:,.0f}" if low == high else f"{low:,.0f} \u2013 {high:,.0f}"
+    currency = salary.get("currency") if isinstance(salary.get("currency"), str) else ""
+    return pay_text(
+        " ".join(p for p in (currency, amount, _INTERVALS.get(salary.get("interval") or "", "")) if p)
+    )
 
 
 def _from_epoch_ms(value: Any) -> datetime | None:

@@ -1,0 +1,78 @@
+{
+  "jobs": [
+    {
+      "id": "c8caf99b-c916-4754-83d0-0aafb9de62e2",
+      "title": "Founding Engineer",
+      "department": "Engineering",
+      "team": "Engineering",
+      "employmentType": "FullTime",
+      "location": "New York City",
+      "shouldDisplayCompensationOnJobPostings": true,
+      "secondaryLocations": [],
+      "publishedAt": "2026-11-30T17:56:13.890+00:00",
+      "isListed": true,
+      "isRemote": false,
+      "workplaceType": "OnSite",
+      "address": {
+        "postalAddress": {
+          "addressRegion": "New York",
+          "addressCountry": "United States",
+          "addressLocality": "New York City"
+        }
+      },
+      "jobUrl": "https://jobs.ashbyhq.com/revion/c8caf99b-c916-4754-83d0-0aafb9de62e2",
+      "applyUrl": "https://jobs.ashbyhq.com/revion/c8caf99b-c916-4754-83d0-0aafb9de62e2/application",
+      "descriptionHtml": "<h2>About Revion</h2><p style=\"min-height:1.5em\">Revion is building the AI-native operating system for the $4 trillion automotive industry. We start where dealerships make most of their money and run on the oldest software - fixed operations. This covers car servicing, parts ordering, and the technicians who do the work.</p><p style=\"min-height:1.5em\">Our platform covers the end to end stack of automotive work. We're growing the team and looking to hire a software engineer. We are backed by Y Combinator, 8VC and other top investors. We are growing quickly.</p><h2>The role</h2><p style=\"min-height:1.5em\">We don't hire backend engineers, frontend engineers or AI engineers. We hire engineers who take a problem, go and understand it, and ship the solution, whatever that takes.</p><p style=\"min-height:1.5em\">A typical project starts with \"we have a new problem.\" You go and talk to the customers who have it, work out what actually needs to exist, build it, ship it, and keep going until it works in a real dealership. Nobody will hand you a spec, and nobody will hold your hand.</p><h2>What our engineers have done</h2><p style=\"min-height:1.5em\">Every engineer here owns things end to end. Some examples of what that looks like:</p><ul style=\"min-height:1.5em\"><li><p style=\"min-height:1.5em\"><strong>Customer-facing:</strong> Sat inside a dealership's service department, watched how advisors and technicians actually work, and built a copilot for them on the spot.</p></li><li><p style=\"min-height:1.5em\"><strong>AI-focused:</strong> Adapted models to automotive terminology and engineered around workshop noise, aging hardware, and patchy connectivity, so a technician can describe a repair aloud and get a warranty-ready write-up in the manufacturer’s required wording.</p></li><li><p style=\"min-height:1.5em\"><strong>Infrastructure:</strong> Built reliable systems and agents to work on top of decades-old dealer management systems with limited or no APIs, where the creative solution matters more than the textbook one.</p></li></ul><h2>Who you are</h2><ul style=\"min-height:1.5em\"><li><p style=\"min-height:1.5em\"><strong>High agency.</strong> You own things end to end and don't wait to be told what to do next.</p></li><li><p style=\"min-height:1.5em\"><strong>First-principles thinker.</strong> You solve problems from what's actually true, not from how they're usually done.</p></li><li><p style=\"min-height:1.5em\">You enjoy solving gnarly problems and wrestling with difficult tradeoffs.</p></li><li><p style=\"min-height:1.5em\"><strong>Fast.</strong> You ship, learn from customers, and ship again.</p></li><li><p style=\"min-height:1.5em\"><strong>AI-native.</strong> You use AI tools as a default part of how you build, and you know where they help and where they don't.</p></li><li><p style=\"min-height:1.5em\">You work very hard, and want to be somewhere everyone else does too.</p></li></ul><h2>Why join</h2><ul style=\"min-height:1.5em\"><li><p style=\"min-height:1.5em\"><strong>Ground floor:</strong> join early and shape the company, the product and the culture.</p></li><li><p style=\"min-height:1.5em\"><strong>Ownership:</strong> you own whole problems, not tickets.</p></li><li><p style=\"min-height:1.5em\"><strong>Real-world impact:</strong> what you ship is used in dealerships the same week.</p></li><li><p style=\"min-height:1.5em\"><strong>Compensation:</strong> competitive salary and equity.</p></li><li><p style=\"min-height:1.5em\"><strong>Team:</strong> work with a small group of strong engineers and builders.</p></li></ul>",
+      "descriptionPlain": "ABOUT REVION\n\nRevion is building the AI-native operating system for the $4 trillion automotive industry. We start where dealerships make most of their money and run on the oldest software - fixed operations. This covers car servicing, parts ordering, and the technicians who do the work.\n\nOur platform covers the end to end stack of automotive work. We're growing the team and looking to hire a software engineer. We are backed by Y Combinator, 8VC and other top investors. We are growing quickly.\n\n\nTHE ROLE\n\nWe don't hire backend engineers, frontend engineers or AI engineers. We hire engineers who take a problem, go and understand it, and ship the solution, whatever that takes.\n\nA typical project starts with \"we have a new problem.\" You go and talk to the customers who have it, work out what actually needs to exist, build it, ship it, and keep going until it works in a real dealership. Nobody will hand you a spec, and nobody will hold your hand.\n\n\nWHAT OUR ENGINEERS HAVE DONE\n\nEvery engineer here owns things end to end. Some examples of what that looks like:\n\n - Customer-facing: Sat inside a dealership's service department, watched how advisors and technicians actually work, and built a copilot for them on the spot.\n\n - AI-focused: Adapted models to automotive terminology and engineered around workshop noise, aging hardware, and patchy connectivity, so a technician can describe a repair aloud and get a warranty-ready write-up in the manufacturer’s required wording.\n\n - Infrastructure: Built reliable systems and agents to work on top of decades-old dealer management systems with limited or no APIs, where the creative solution matters more than the textbook one.\n\n\nWHO YOU ARE\n\n - High agency. You own things end to end and don't wait to be told what to do next.\n\n - First-principles thinker. You solve problems from what's actually true, not from how they're usually done.\n\n - You enjoy solving gnarly problems and wrestling with difficult tradeoffs.\n\n - Fast. You ship, learn from customers, and ship again.\n\n - AI-native. You use AI tools as a default part of how you build, and you know where they help and where they don't.\n\n - You work very hard, and want to be somewhere everyone else does too.\n\n\nWHY JOIN\n\n - Ground floor: join early and shape the company, the product and the culture.\n\n - Ownership: you own whole problems, not tickets.\n\n - Real-world impact: what you ship is used in dealerships the same week.\n\n - Compensation: competitive salary and equity.\n\n - Team: work with a small group of strong engineers and builders.",
+      "compensation": {
+        "compensationTierSummary": "$150K – $275K • Offers Equity",
+        "scrapeableCompensationSalarySummary": "$150K - $275K",
+        "compensationTiers": [
+          {
+            "id": "69ba1e4a-505e-4af4-97c6-0143a6970963",
+            "tierSummary": "$150K – $275K • Offers Equity",
+            "title": null,
+            "additionalInformation": null,
+            "components": [
+              {
+                "id": "1f7902de-bd67-4e6a-9e7d-4ed6824e0d17",
+                "summary": "$150K – $275K",
+                "compensationType": "Salary",
+                "interval": "1 YEAR",
+                "currencyCode": "USD",
+                "minValue": 150000,
+                "maxValue": 275000
+              },
+              {
+                "id": "a3407451-87d2-49bb-b360-1e064daf7810",
+                "summary": "Offers Equity",
+                "compensationType": "EquityPercentage",
+                "interval": "NONE",
+                "currencyCode": null,
+                "minValue": null,
+                "maxValue": null
+              }
+            ]
+          }
+        ],
+        "summaryComponents": [
+          {
+            "compensationType": "Salary",
+            "interval": "1 YEAR",
+            "currencyCode": "USD",
+            "minValue": 150000,
+            "maxValue": 275000
+          },
+          {
+            "compensationType": "EquityPercentage",
+            "interval": "NONE",
+            "currencyCode": null,
+            "minValue": null,
+            "maxValue": null
+          }
+        ]
+      }
+    }
+  ],
+  "apiVersion": "1"
+}
