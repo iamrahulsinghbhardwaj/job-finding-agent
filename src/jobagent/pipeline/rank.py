@@ -347,12 +347,13 @@ async def rank_jobs(
 
 def rank_priority(job: NormalizedJob, company: Company) -> int:
     """Who gets the token budget first: 0 every non-startup tier (Tier 1 and Other, from
-    companies.yaml), 1 startup jobs I can apply to (India, Europe hubs, remote including India),
-    2 other startup jobs. rank_jobs reserves budget in input order, so later groups get what is left;
-    the rest get the rule score now and an LLM ranking in a later run."""
+    companies.yaml), 1 startup jobs I can apply to (India, Europe hubs, remote including India) and
+    startup jobs with no country (bare "Remote" or an unreadable location: the digest puts them
+    under Can apply too), 2 other startup jobs. rank_jobs reserves budget in input order, so later
+    groups get what is left; the rest get the rule score now and an LLM ranking in a later run."""
     if company.tier is not Tier.T1_STARTUP:
         return 0
-    return 1 if can_apply(job) else 2
+    return 1 if can_apply(job) or not job.countries else 2
 
 
 @dataclass(frozen=True)

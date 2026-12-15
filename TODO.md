@@ -113,13 +113,17 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [x] Visa label + startup filter (Brick 25): `pipeline/visa.py` (India-based, YC field, description phrases, Remote OK,
   Unknown; display only, stored in `job.visa_label`); startups use Tier 1's 3–6 years with the overlap rule; table
   tests on real sentences (`tests/fixtures/visa/`, none offered sponsorship) plus written phrases
-- [ ] Brick 26: Tier 1 Startups "Open roles" digest section (before the YC listings adapter)
-  - Two subsections: "Can apply" (India, Europe hubs, remote including India: `filter.can_apply`) and
-    "Outreach only" (everything else)
-  - Bare "Remote" goes under "Can apply" with its "Remote (unspecified)" label; only non-India, non-remote
-    locations go to "Outreach only". Show the visa label on every line
-  - High in full, top 10 Medium; compact remainder capped at 20 lines (startups only; Tier 1 keeps its uncapped
-    compact list). Show workplace type and pay text
+- [x] Tier 1 Startups "Open roles" digest section (before Brick 26): `digest/select.py` takes confirmed T1 and
+  T1_STARTUP jobs; "Tier 1 Startups — Can apply" (India, Europe hubs, remote including India, and no country at
+  all: bare "Remote" tagged "Remote (unspecified)", anything else "Location unclear") and "Tier 1 Startups —
+  Outreach only" (every other location); the visa label on every startup line (worked out from the stored text
+  for rows stored before Brick 25); rank budget: startup jobs with no country count as can-apply; same High /
+  Medium rule as Tier 1, Low never sent
+  - [ ] Still open: compact remainder capped at 20 lines (startups only); show workplace type and pay text; hide
+    postings older than a cut-off?; a short list for Low founding-engineer roles?
+- [ ] Brick 26: signals from data we already collect (`pipeline/signals.py`, `python -m jobagent.jobs.signals
+  --show`): new_batch, first_eng_post, new_role, team_growth (size history); plus location parser patterns for
+  startup jobs with no country
 - [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
 - [ ] Brick 27: YC job listings adapter, `adapters/yc_jobs.py` (salary, experience, visa fields)
   - Source: `ycombinator.com/companies/<slug>/jobs` (public; robots.txt allows it). ONE live fetch of one company
@@ -149,7 +153,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [ ] Reply-command parser: `draft N`, `skip N reason`, `snooze N`, `confirm N tier`
 - [ ] Outreach tracker: drafted → sent → followed_up → replied; one follow-up after 7 days; 5 drafts/day cap
 - [ ] Brick 31: auto-close outreach rows in `followed_up` with no reply after 14 days (starts the 60-day cool-off)
-- [ ] Digest sections: Hot signals, Take your shot, Outreach tracker (Open roles: Brick 26)
+- [ ] Digest sections: Hot signals, Take your shot, Outreach tracker (Open roles: done before Brick 26)
 - [ ] **Gate:** first cold email sent from an agent draft
 
 ## Phase 3 · Agents + hardening (weeks 6–8)

@@ -248,7 +248,7 @@ One HTML email per run, ordered by how hard each role is to get and how much it 
 | 1 | Tier 1 — India | New jobs, High and Medium | None |
 | 2 | Tier 1 — Europe | New jobs; star on US-transfer-path companies | Top 10 |
 | 3 | Tier 1 Startups — Hot signals | Companies with a fresh trigger; draft ready to review | Top 5 |
-| 4 | Tier 1 Startups — Open roles | All regions; visa label on each | Top 15 |
+| 4 | Tier 1 Startups — Open roles | Two sections: **Can apply** (India, Europe hubs, remote including India, and no country: bare "Remote" tagged "Remote (unspecified)", unreadable locations "Location unclear") and **Outreach only** (every other location); visa label on each line | High in full, top 10 Medium, rest compact |
 | 5 | Other — India | Only if triggered (§4): new jobs, High only, compact rows below Tier 1 | Top 5 |
 | 6 | Take your shot | 3–5 suggested startups with reason, angle, contact | 5 |
 | 7 | Outreach tracker | Drafts waiting, follow-ups due, replies | n/a |

@@ -20,7 +20,7 @@ from jobagent.core.llm import LlmLedger
 from jobagent.db import board_checks, repo
 from jobagent.db import startup_boards as board_store
 from jobagent.db.models import BoardCheck, Company, DeadLetter, Job, Source
-from jobagent.digest.select import select_digest
+from jobagent.digest.select import STARTUP_OUTREACH, select_digest
 from jobagent.jobs.startups import format_preview
 from jobagent.pipeline import startup_boards as sb
 from jobagent.pipeline.crawl import CrawlResult, StartupCrawl, crawl, preview_startup_boards
@@ -133,7 +133,7 @@ def test_boards_are_active_startup_boards_oldest_crawled_first(session: Session)
 # --- Revion end to end ------------------------------------------------------------------------------
 
 
-async def test_revion_board_is_crawled_keeps_its_fields_and_stays_out_of_the_main_digest(
+async def test_revion_board_is_crawled_keeps_its_fields_and_reaches_the_startup_section(
     session: Session,
 ) -> None:
     source_id = startup(session, "revion")
@@ -168,7 +168,12 @@ async def test_revion_board_is_crawled_keeps_its_fields_and_stays_out_of_the_mai
             }
         ],
     )
-    assert select_digest(session, HASH, date(2026, 12, 14)) is None  # ranked High, still not in the main list
+    digest = select_digest(session, HASH, date(2026, 12, 14))
+    assert digest is not None
+    assert [s.name for s in digest.sections] == [STARTUP_OUTREACH]  # New York: outreach only
+    [line] = digest.sections[0].lines
+    assert (line.job_ids, line.tag) == ((job.id,), None)
+    assert line.visa == job.visa_label == "Unknown"  # the posting says nothing about visas
 
 
 # --- rotation -------------------------------------------------------------------------------------------
