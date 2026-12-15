@@ -67,9 +67,11 @@ def upsert_jobs(
                     "min_yoe": stmt.excluded.min_yoe,
                     "max_yoe": stmt.excluded.max_yoe,
                     "description_hash": stmt.excluded.description_hash,
+                    "visa_label": stmt.excluded.visa_label,
                 }
                 if refresh_years
-                else {}
+                # no description: the stored label (perhaps from a full posting) is kept
+                else {"visa_label": func.coalesce(Job.visa_label, stmt.excluded.visa_label)}
             )
             stmt = stmt.on_conflict_do_update(
                 constraint="uq_job_company_id_source_job_id",
@@ -393,6 +395,7 @@ def _row(job: NormalizedJob, company_id: int, source_id: int, run_id: int) -> di
         "workplace_type": job.workplace_type,
         "pay_text": job.pay_text,
         "secondary_locations": job.secondary_locations or None,
+        "visa_label": job.visa_label,
         "first_seen_run_id": run_id,
         "last_seen_run_id": run_id,
     }
@@ -438,6 +441,16 @@ def job_ids_for(session: Session, keys: Iterable[JobKey]) -> dict[JobKey, tuple[
 def description_hash(text: str | None) -> str | None:
     """sha256 of a plain-text description; None without one (such jobs are never merged as duplicates)."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+
+
+def save_visa_labels(session: Session, labels: Mapping[int, str]) -> int:
+    """Store visa_label for these job ids (recomputed from a full posting the listing lacked)."""
+    if not labels:
+        return 0
+    table = Job.metadata.tables["job"]
+    stmt = update(table).where(table.c.id == bindparam("job_id")).values(visa_label=bindparam("label"))
+    session.execute(stmt, [{"job_id": job_id, "label": label} for job_id, label in labels.items()])
+    return len(labels)
 
 
 def save_descriptions(session: Session, texts: Mapping[int, str]) -> int:

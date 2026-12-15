@@ -13,6 +13,9 @@ NonEmptyStr = Annotated[str, Field(min_length=1)]
 # How the board says the role is worked; None: the board does not say.
 WorkplaceType = Literal["remote", "hybrid", "onsite"]
 PAY_TEXT_MAX = 200
+# pipeline/visa.py decides which; display only, never identity, a filter or dedupe
+VisaLabel = Literal["Sponsors visa", "No sponsorship", "Remote OK", "India-based", "Unknown"]
+VISA_TEXT_MAX = 200
 SECONDARY_LOCATIONS_MAX = 1000
 
 
@@ -133,6 +136,8 @@ class RawJob(_Model):
     # Other locations of a multi-location posting, "; "-joined. Kept apart from location_raw on purpose:
     # country, the Tier 1 location filter, dedupe and the digest section come from location_raw only.
     secondary_locations: str = Field(default="", max_length=SECONDARY_LOCATIONS_MAX)
+    # The listing's own visa field (YC listings, Brick 27); None for boards, which have none.
+    visa_text: str | None = Field(default=None, max_length=VISA_TEXT_MAX)
 
 
 class JobDetail(_Model):
@@ -185,6 +190,8 @@ class NormalizedJob(_Model):
     workplace_type: WorkplaceType | None = None  # see RawJob; display only
     pay_text: str | None = Field(default=None, max_length=PAY_TEXT_MAX)  # see RawJob; display only
     secondary_locations: str = Field(default="", max_length=SECONDARY_LOCATIONS_MAX)  # see RawJob
+    visa_text: str | None = Field(default=None, max_length=VISA_TEXT_MAX)  # see RawJob
+    visa_label: VisaLabel = "Unknown"  # pipeline/visa.py; display only
 
 
 class NewestBatchRules(_Model):

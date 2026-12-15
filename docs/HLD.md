@@ -127,7 +127,7 @@ Precedence when lists overlap: **Tier 1 list → Tier 1 Startup list → Other.*
 | Other | Not crawled by default. Only if triggered (below): 15–20 hand-picked India tech centres | Jobs | India | n/a | 2x/day |
 
 - **Title keywords (all tiers):** SDE2, Senior, Backend, Platform, Distributed Systems, AI Engineer
-- **Experience:** roles asking 4+ years are the target; Tier 1 roles asking more than 6 are dropped
+- **Experience:** roles asking 4+ years are the target; Tier 1 and Tier 1 Startup postings must fit 3–6 years (a range counts if it overlaps: "5+" passes, "7+" and "0–2" fail; unknown passes for keyword titles)
 - **Startups:** founding-engineer roles included; contract and contract-to-hire roles excluded
 - Companies with large US engineering offices carry `us_transfer_path = true` and rank slightly higher (L-1 transfer route after a year)
 - New companies found by the agent get a suggested tier and sit in an **Unreviewed** bucket until I confirm
@@ -230,7 +230,8 @@ Cheap deterministic steps run first, so the LLM only sees the 5–10% of jobs th
 
 1. **Normalize** every raw job to one schema: source job ID, company, title, location, apply URL, posted date, description hash. Locations map to ISO country codes; vague ones ("Multiple Locations, EMEA") go to an LLM classifier once and are cached.
 2. **Dedupe** with an upsert on (company, source job ID), tracking `first_seen` and `last_seen`. Cross-source duplicates (a YC listing and the same role on Ashby) collapse on company + normalized title + country.
-3. **Rule filter** per tier: location, title keywords, excluded words (Staff, Principal, Manager, Intern, Contract), Tier 1 experience 4 to 6 years.
+3. **Rule filter** per tier: location, title keywords, excluded words (Staff, Principal, Manager, Intern, Contract), experience 3 to 6 years for Tier 1 and Tier 1 Startups (overlap rule).
+   **Visa label** (`pipeline/visa.py`, Brick 25; display only, never a filter): one of Sponsors visa / No sponsorship / Remote OK / India-based / Unknown, the first that applies: India among the job's countries → India-based (a Bengaluru role "must be authorized to work in India" stays India-based); the YC listing's visa field (Brick 27); explicit description phrases, sentence by sentence (a negated sponsorship or a work-authorization requirement → No sponsorship, checked first; a sponsor word within 8 words of visa / H-1B / work permit / immigration → Sponsors visa; both in one posting → Unknown); a remote role whose location says anywhere / worldwide / global → Remote OK; else Unknown. Never from company size, or from a country alone. Relocation help alone, conference or benefits "sponsorship" and travel visas say nothing. Refreshed only from listings with a description (like the years); recomputed when ranking fetches a full posting. Finding (14 Dec 2026): of 541 postings searched (359 stored descriptions, 182 on the 17 startup boards) none offered sponsorship; one required US work authorization.
 4. **LLM rank** only jobs where `first_seen` is this run. Input: job description + my CV (source of truth for skills, projects and experience). Output via OpenAI Structured Outputs: score 0–100, fit (High / Medium / Low), one-line reason. Batched, small model.
 5. **Mark stale:** a job missing for 3 consecutive runs is closed.
 
@@ -441,9 +442,9 @@ Detailed tasks: [TODO.md](../TODO.md).
 | CV storage | Private Azure Blob container, read via read-only SAS URL |
 | Repo | Public on GitHub |
 | Roles | SDE2, Senior, Backend, Platform, Distributed Systems, AI Engineer |
-| Experience | Roles asking 4+ years; Tier 1 capped at 6 |
+| Experience | Roles asking 4+ years; Tier 1 and Tier 1 Startups must fit 3–6 (overlap rule) |
 | Europe | Dublin, London, Amsterdam, Berlin, Zurich, Warsaw, Stockholm, Copenhagen |
-| Startups | Founding engineer yes; contract roles no; no visa filter |
+| Startups | Founding engineer yes; contract roles no; no visa filter, a visa label on every job (Brick 25: India, YC field, phrases, remote, else Unknown) |
 | Profile | CV is the source of truth for ranking |
 | Inbox | Same Gmail for digest and drafts |
 | Priority | This is the one active project |

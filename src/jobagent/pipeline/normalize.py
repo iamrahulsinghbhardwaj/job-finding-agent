@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from jobagent.core.models import NormalizedJob, RawJob, SourceConfig
 from jobagent.pipeline.locations import parse_location
+from jobagent.pipeline.visa import visa_label
 
 CANONICAL_ROLE = "Software Engineer"
 _ROMAN = {1: "I", 2: "II", 3: "III", 4: "IV", 5: "V"}
@@ -112,6 +113,14 @@ def normalize(raw: RawJob, *, source: str) -> NormalizedJob:
         workplace_type=raw.workplace_type or ("remote" if location.remote else None),
         pay_text=raw.pay_text,
         secondary_locations=raw.secondary_locations,
+        visa_text=raw.visa_text,
+        visa_label=visa_label(
+            countries=location.countries,
+            remote=location.remote,
+            location_raw=raw.location_raw,
+            description=raw.description_text,
+            yc_visa=raw.visa_text,
+        ),
     )
 
 

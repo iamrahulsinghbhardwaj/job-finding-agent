@@ -28,13 +28,14 @@ from sqlalchemy.orm import Session
 
 from jobagent.core import llm
 from jobagent.core.contracts import JobSource
-from jobagent.core.models import Company, NormalizedJob, Tier
+from jobagent.core.models import Company, NormalizedJob, Tier, VisaLabel
 from jobagent.core.tokens import Tokenizer, count, truncate
 from jobagent.db import repo
 from jobagent.pipeline import filter_config as cfg
 from jobagent.pipeline.filter import can_apply, passes, with_details, words
 from jobagent.pipeline.profile import ProfileSync
 from jobagent.pipeline.profile_schema import CandidateProfile
+from jobagent.pipeline.visa import visa_label
 
 log = logging.getLogger(__name__)
 
@@ -412,6 +413,7 @@ async def rank_survivors(
                 continue
             if job.description_text:
                 repo.save_descriptions(session, {job_id: job.description_text})
+                repo.save_visa_labels(session, {job_id: job.visa_label})
             else:
                 report.no_description += 1
         inputs.append(RankInput(job_id, job, company))
@@ -486,7 +488,19 @@ async def _with_full_posting(
         )
         return job
     report.details_fetched += 1
-    return with_details(job, detail).model_copy(update={"description_text": detail.description_text})
+    full = with_details(job, detail).model_copy(update={"description_text": detail.description_text})
+    return full.model_copy(update={"visa_label": label_of(full)})
+
+
+def label_of(job: NormalizedJob) -> VisaLabel:
+    """The job's visa label from its current text (pipeline/visa.py)."""
+    return visa_label(
+        countries=job.countries,
+        remote=job.remote,
+        location_raw=job.location_raw,
+        description=job.description_text,
+        yc_visa=job.visa_text,
+    )
 
 
 def _years_text(job: NormalizedJob) -> str:
