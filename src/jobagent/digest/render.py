@@ -40,6 +40,12 @@ def _tags(line: DigestLine) -> str:
     return (" [rule score]" if line.rule else "") + (" [ranked on title only]" if line.title_only else "")
 
 
+def place_text(line: DigestLine) -> str:
+    """Location, its tag and (startup lines) the visa label: "Bengaluru, IN | Visa: India-based"."""
+    text = line.location + (f" [{line.tag}]" if line.tag else "")
+    return text + (f" | Visa: {line.visa}" if line.visa else "")
+
+
 def render_text(digest: Digest) -> str:
     """The plain-text part of the email: the same lines, no reasons for compact rows."""
     out = [digest.subject, f"Job digest, {digest.today:%a %d %b %Y}", ""]
@@ -50,7 +56,7 @@ def render_text(digest: Digest) -> str:
             star = "* " if line.star else ""
             out += [
                 f"{line.score} {line.fit}{tags}  {star}{line.company} - {line.title}",
-                f"    {line.location} | {line.yoe} | {days_text(line.days_posted)}",
+                f"    {place_text(line)} | {line.yoe} | {days_text(line.days_posted)}",
                 f"    {line.reason}",
                 f"    {line.url}",
                 "",
@@ -59,7 +65,7 @@ def render_text(digest: Digest) -> str:
             out.append(f"More Medium matches ({len(section.compact)}):")
             out += [
                 f"  {line.score}{_tags(line)}  {'* ' if line.star else ''}"
-                f"{line.company} - {line.title} | {line.location} | {line.url}"
+                f"{line.company} - {line.title} | {place_text(line)} | {line.url}"
                 for line in section.compact
             ]
             out.append("")

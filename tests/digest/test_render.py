@@ -10,7 +10,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from jobagent.digest.render import days_text, render_digest, write_digest
+from jobagent.digest.render import days_text, render_digest, render_text, write_digest
 from jobagent.digest.select import Digest, DigestRow, build_digest
 from jobagent.pipeline.rank import RULE_MODEL
 
@@ -180,3 +180,31 @@ def test_title_only_rows_say_so_in_html_and_text() -> None:
 
 def test_rows_with_a_description_have_no_title_only_label() -> None:
     assert "ranked on title only" not in render_digest(fixed_digest())
+
+
+def startup_digest() -> Digest:
+    rows = [
+        row(50, 70, tier="T1_STARTUP", visa_label="India-based", company="Bolna"),
+        row(51, 65, tier="T1_STARTUP", visa_label="Unknown", country=None, city=None, location_raw="Remote"),
+        row(52, 60, tier="T1_STARTUP", visa_label="No sponsorship", country="US", city="New York"),
+    ]
+    digest = build_digest(rows, TODAY)
+    assert digest is not None
+    return digest
+
+
+def test_startup_lines_show_the_visa_label_and_tag_in_html_and_text() -> None:
+    digest = startup_digest()
+    html, text = render_digest(digest), render_text(digest)
+    for part in (html, text):
+        assert "Tier 1 Startups" in part
+        assert "Visa: India-based" in part
+        assert "Visa: No sponsorship" in part
+        assert "[Remote (unspecified)]" in part
+    assert "Bengaluru, IN | Visa: India-based | 3+ yrs" in text
+
+
+def test_tier_1_lines_have_no_visa_label() -> None:
+    html, text = render_digest(fixed_digest()), render_text(fixed_digest())
+    assert "Visa:" not in html
+    assert "Visa:" not in text

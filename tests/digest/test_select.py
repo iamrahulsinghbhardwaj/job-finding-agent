@@ -8,7 +8,10 @@ import pytest
 from jobagent.digest.select import (
     EUROPE,
     INDIA,
+    LOCATION_UNCLEAR,
     MEDIUM_FULL,
+    STARTUP_CAN,
+    STARTUP_OUTREACH,
     DigestRow,
     build_digest,
     days_since,
@@ -199,3 +202,75 @@ def test_subject_leaves_out_empty_sections() -> None:
 
 def test_nothing_new_means_no_digest() -> None:
     assert build_digest([], TODAY) is None
+
+
+# --- Tier 1 Startups: Can apply / Outreach only ------------------------------------------------------
+
+
+def startup(job_id: int, score: int = 60, **changes: object) -> DigestRow:
+    fields: dict[str, object] = {"tier": "T1_STARTUP", "visa_label": "Unknown", "company": "Bolna"}
+    return row(job_id, score, **(fields | changes))
+
+
+@pytest.mark.parametrize(
+    ("country", "location_raw", "expected", "tag"),
+    [
+        ("IN", "Bengaluru", STARTUP_CAN, None),
+        ("GB", "London, UK", STARTUP_CAN, None),  # a Europe hub
+        (None, "Remote - India", STARTUP_CAN, None),
+        (None, "Remote", STARTUP_CAN, "Remote (unspecified)"),  # bare remote: Can apply, labelled
+        (None, "Moonbase Alpha", STARTUP_CAN, LOCATION_UNCLEAR),  # unreadable: never Outreach only
+        ("US", "San Francisco", STARTUP_OUTREACH, None),
+        ("ES", "Remote Spain", STARTUP_OUTREACH, None),  # Spain is not a Europe hub country
+        ("SG", "Singapore", STARTUP_OUTREACH, None),
+    ],
+)
+def test_startup_section_and_tag(
+    country: str | None, location_raw: str, expected: str, tag: str | None
+) -> None:
+    digest = build_digest([startup(1, country=country, city=None, location_raw=location_raw)], TODAY)
+    assert digest is not None
+    assert [s.name for s in digest.sections] == [expected]
+    [line] = digest.sections[0].lines
+    assert line.tag == tag
+
+
+def test_startup_lines_carry_the_visa_label_and_tier_1_lines_do_not() -> None:
+    rows = [row(1), startup(2, visa_label="India-based")]
+    digest = build_digest(rows, TODAY)
+    assert [line.visa for line in section(digest, INDIA).lines] == [None]  # Tier 1 output unchanged
+    assert [line.visa for line in section(digest, STARTUP_CAN).lines] == ["India-based"]
+    assert [line.tag for line in section(digest, INDIA).lines] == [None]
+
+
+def test_tier_1_in_the_us_is_still_left_out_but_a_us_startup_is_outreach() -> None:
+    rows = [row(1, country="US", city="Seattle", location_raw="Seattle, WA"), startup(2, country="US")]
+    digest = build_digest(rows, TODAY)
+    assert digest is not None
+    assert [(s.name, s.lines[0].job_ids) for s in digest.sections] == [(STARTUP_OUTREACH, (2,))]
+
+
+def test_low_startup_jobs_are_left_out() -> None:
+    assert build_digest([startup(1, 45)], TODAY) is None
+
+
+def test_section_order_and_subject_with_startups() -> None:
+    rows = [
+        startup(1, country="US"),
+        startup(2),  # Bengaluru
+        row(3, country="IE", city="Dublin"),
+        row(4),
+        startup(5, country="US", title="Backend Engineer"),
+    ]
+    digest = build_digest(rows, TODAY)
+    assert digest is not None
+    assert [s.name for s in digest.sections] == [INDIA, EUROPE, STARTUP_CAN, STARTUP_OUTREACH]
+    assert digest.subject == "5 new: 1 India, 1 Europe, 1 Startups, 2 Startups (outreach)"
+
+
+def test_startup_sections_follow_the_high_medium_rule() -> None:
+    rows = [startup(i, 90, country="US") for i in range(2)] + [
+        startup(10 + i, 70 - i, country="US") for i in range(12)
+    ]
+    outreach = section(build_digest(rows, TODAY), STARTUP_OUTREACH)
+    assert (len(outreach.full), len(outreach.compact)) == (2 + MEDIUM_FULL, 2)

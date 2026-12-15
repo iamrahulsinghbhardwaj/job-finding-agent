@@ -21,7 +21,7 @@
 {% for line in section.full %}
 <div style="padding:10px 0;border-bottom:1px solid #f4f4f5;">
 <div style="font-weight:600;"><span style="display:inline-block;min-width:30px;padding:1px 4px;border-radius:5px;text-align:center;color:#fff;background:{{ badge_color(line.fit) }};">{{ line.score }}</span> {% if line.star %}<span style="color:#ca8a04;">&#9733;</span> {% endif %}{{ line.company }} &middot; {{ line.title }}</div>
-<div style="font-size:13px;color:#52525b;padding-top:2px;">{{ line.location }} &middot; {{ line.yoe }} &middot; {{ days_text(line.days_posted) }}{% if line.rule %} &middot; <i>rule score</i>{% endif %}{% if line.title_only %} &middot; <i>ranked on title only</i>{% endif %}{% if line.duplicates %} &middot; +{{ line.duplicates }} identical posting{{ "s" if line.duplicates > 1 }}{% endif %}</div>
+<div style="font-size:13px;color:#52525b;padding-top:2px;">{{ line.location }}{% if line.tag %} <i>[{{ line.tag }}]</i>{% endif %}{% if line.visa %} &middot; Visa: {{ line.visa }}{% endif %} &middot; {{ line.yoe }} &middot; {{ days_text(line.days_posted) }}{% if line.rule %} &middot; <i>rule score</i>{% endif %}{% if line.title_only %} &middot; <i>ranked on title only</i>{% endif %}{% if line.duplicates %} &middot; +{{ line.duplicates }} identical posting{{ "s" if line.duplicates > 1 }}{% endif %}</div>
 <div style="font-size:13px;padding-top:3px;">{{ line.reason }} <a href="{{ line.url }}" style="color:#2563eb;font-weight:600;text-decoration:none;">Apply&nbsp;&rarr;</a></div>
 </div>
 {% endfor %}
@@ -29,7 +29,7 @@
 <div style="font-size:13px;font-weight:600;color:#52525b;padding:12px 0 4px;">More Medium matches ({{ section.compact|length }})</div>
 <div style="font-size:13px;">
 {% for line in section.compact %}
-<b style="color:{{ badge_color(line.fit) }};">{{ line.score }}</b> {% if line.star %}&#9733; {% endif %}{{ line.company }} &middot; {{ line.title }} &middot; {{ line.location }}{% if line.rule %} &middot; <i>rule score</i>{% endif %}{% if line.title_only %} &middot; <i>ranked on title only</i>{% endif %} &middot; <a href="{{ line.url }}" style="color:#2563eb;">Apply</a><br>
+<b style="color:{{ badge_color(line.fit) }};">{{ line.score }}</b> {% if line.star %}&#9733; {% endif %}{{ line.company }} &middot; {{ line.title }} &middot; {{ line.location }}{% if line.tag %} <i>[{{ line.tag }}]</i>{% endif %}{% if line.visa %} &middot; Visa: {{ line.visa }}{% endif %}{% if line.rule %} &middot; <i>rule score</i>{% endif %}{% if line.title_only %} &middot; <i>ranked on title only</i>{% endif %} &middot; <a href="{{ line.url }}" style="color:#2563eb;">Apply</a><br>
 {% endfor %}
 </div>
 {% endif %}

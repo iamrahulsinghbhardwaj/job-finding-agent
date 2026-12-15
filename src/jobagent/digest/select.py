@@ -1,9 +1,15 @@
 """Which ranked jobs go into the digest, grouped into sections (HLD §8). Reads the DB, no I/O else.
 
-A job qualifies when it is active, belongs to a Tier 1 company, is ranked High or Medium against
-the CURRENT effective profile hash, and is in no digest that was sent or may have been (runs with
-digest_status "sent", or "sending" until digest/send.reconcile settles it). Sections (MVP):
-Tier 1 India (country IN) and Tier 1 Europe (a hub country; star for us_transfer_path).
+A job qualifies when it is active, belongs to a confirmed Tier 1 or Tier 1 Startups company, is
+ranked High or Medium against the CURRENT effective profile hash, and is in no digest that was sent
+or may have been (runs with digest_status "sent", or "sending" until digest/send.reconcile settles it).
+Sections:
+- Tier 1 India (country IN) and Tier 1 Europe (a hub country; star for us_transfer_path); other
+  Tier 1 locations are left out;
+- Tier 1 Startups, Can apply: India or a Europe hub, or no country at all (bare "Remote" is tagged
+  "Remote (unspecified)", anything else "Location unclear"); never Outreach only;
+- Tier 1 Startups, Outreach only: every other location (US, Singapore, ...).
+Startup lines also carry the visa label (pipeline/visa.py).
 
 Every section follows one rule: all High jobs in full; the top MEDIUM_FULL Medium jobs in full;
 every other Medium job as a compact row (score, company, title, city, link). Nothing is held back:
@@ -25,12 +31,24 @@ from jobagent.db.models import Company, Job, Ranking
 from jobagent.pipeline import filter_config as cfg
 from jobagent.pipeline.locations import parse_location
 from jobagent.pipeline.rank import RULE_MODEL
+from jobagent.pipeline.visa import visa_label
 
 MEDIUM_FULL = 10
 FITS = ("High", "Medium")
 INDIA = "Tier 1 — India"
 EUROPE = "Tier 1 — Europe"
-SUBJECT_NAMES = {INDIA: "India", EUROPE: "Europe"}
+STARTUP_CAN = "Tier 1 Startups — Can apply"
+STARTUP_OUTREACH = "Tier 1 Startups — Outreach only"
+SECTIONS = (INDIA, EUROPE, STARTUP_CAN, STARTUP_OUTREACH)  # the order in the email
+SUBJECT_NAMES = {
+    INDIA: "India",
+    EUROPE: "Europe",
+    STARTUP_CAN: "Startups",
+    STARTUP_OUTREACH: "Startups (outreach)",
+}
+T1 = "T1"
+T1_STARTUP = "T1_STARTUP"
+LOCATION_UNCLEAR = "Location unclear"
 
 
 @dataclass(frozen=True)
@@ -48,6 +66,8 @@ class DigestLine:
     star: bool = False  # Europe: the company has a US transfer path
     rule: bool = False  # scored by the rule fallback, not the LLM
     title_only: bool = False  # no description was available: ranked on title and location only
+    visa: str | None = None  # startup lines only: the visa label
+    tag: str | None = None  # startup lines without a country: "Remote (unspecified)" / "Location unclear"
 
     @property
     def duplicates(self) -> int:
@@ -106,6 +126,8 @@ class DigestRow:
     url: str
     description_hash: str | None
     title_only: bool = False  # no stored description (e.g. a job-alert email): ranked on title only
+    tier: str = T1
+    visa_label: str | None = None  # stored label; None on rows stored before it existed
 
 
 def emailed_job_ids(session: Session) -> frozenset[int]:
@@ -122,7 +144,7 @@ def select_digest(session: Session, effective_profile_hash: str, today: date) ->
 
 def build_digest(rows: Iterable[DigestRow], today: date) -> Digest | None:
     """Pure: qualified rows -> sections, merged and ordered; None when empty."""
-    by_section: dict[str, list[DigestRow]] = {INDIA: [], EUROPE: []}
+    by_section: dict[str, list[DigestRow]] = {name: [] for name in SECTIONS}
     for row in rows:
         section = _section_of(row)
         if section is not None and row.fit in FITS:  # Low never goes out, whatever the caller passed
@@ -168,6 +190,7 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
             Job.title,
             Company.name,
             Company.slug,
+            Company.tier,
             Company.us_transfer_path,
             Job.country,
             Job.city,
@@ -178,6 +201,7 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
             Job.url,
             Job.description_hash,
             Job.description_text,
+            Job.visa_label,
         )
         .join(Job, Job.id == Ranking.job_id)
         .join(Company, Company.id == Job.company_id)
@@ -185,7 +209,7 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
             Ranking.effective_profile_hash == effective_profile_hash,
             Ranking.fit.in_(FITS),
             Job.status == repo.ACTIVE,
-            Company.tier == "T1",
+            Company.tier.in_((T1, T1_STARTUP)),
             Company.review_status == "confirmed",  # unreviewed: only in the Unreviewed section
         )
     )
@@ -212,13 +236,34 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
                 # older rows have the text but no stored hash: hash the text
                 description_hash=r.description_hash or repo.description_hash(r.description_text),
                 title_only=not r.description_text,
+                tier=r.tier,
+                visa_label=r.visa_label or _visa_now(r.location_raw, r.description_text),
             )
         )
     return rows
 
 
+def _visa_now(location_raw: str, description: str | None) -> str:
+    """The label of a row stored before visa labels existed (Brick 25), from its stored text."""
+    location = parse_location(location_raw)
+    return visa_label(
+        countries=location.countries,
+        remote=location.remote,
+        location_raw=location_raw,
+        description=description or "",
+    )
+
+
+def _countries(row: DigestRow) -> tuple[str, ...]:
+    return (row.country,) if row.country else tuple(parse_location(row.location_raw).countries)
+
+
 def _section_of(row: DigestRow) -> str | None:
-    countries = (row.country,) if row.country else parse_location(row.location_raw).countries
+    countries = _countries(row)
+    if row.tier == T1_STARTUP:
+        if not countries or any(c in cfg.CAN_APPLY_COUNTRIES for c in countries):
+            return STARTUP_CAN  # no country: bare "Remote" or an unreadable location, never outreach
+        return STARTUP_OUTREACH
     if "IN" in countries:
         return INDIA
     if any(c in cfg.EUROPE_HUB_COUNTRIES for c in countries):
@@ -277,4 +322,13 @@ def _line(group: list[DigestRow], today: date, stars: bool) -> DigestLine:
         star=stars and best.us_transfer_path,
         rule=best.model == RULE_MODEL,
         title_only=best.title_only,
+        visa=best.visa_label if best.tier == T1_STARTUP else None,
+        tag=_tag(best),
     )
+
+
+def _tag(row: DigestRow) -> str | None:
+    """Startup rows without a country say why they are under Can apply anyway."""
+    if row.tier != T1_STARTUP or _countries(row):
+        return None
+    return cfg.REMOTE_UNSPECIFIED_LABEL if parse_location(row.location_raw).remote else LOCATION_UNCLEAR

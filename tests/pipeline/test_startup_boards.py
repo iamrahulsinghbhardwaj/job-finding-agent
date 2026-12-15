@@ -232,7 +232,8 @@ def test_take_caps_in_order() -> None:
         ("T1_STARTUP", "London, UK", 1),
         ("T1_STARTUP", "Remote - India", 1),
         ("T1_STARTUP", "New York City", 2),
-        ("T1_STARTUP", "Remote", 2),  # bare remote names no country
+        ("T1_STARTUP", "Remote", 1),  # bare remote: no country, under Can apply in the digest
+        ("T1_STARTUP", "Moonbase Alpha", 1),  # no country the parser knows: Can apply ("Location unclear")
         ("T1_STARTUP", "Singapore", 2),
     ],
 )

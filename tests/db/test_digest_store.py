@@ -10,7 +10,14 @@ from jobagent.core import models as core
 from jobagent.core.models import NormalizedJob, RawJob
 from jobagent.db import repo
 from jobagent.db.models import Job
-from jobagent.digest.select import EUROPE, INDIA, emailed_job_ids, select_digest
+from jobagent.digest.select import (
+    EUROPE,
+    INDIA,
+    STARTUP_CAN,
+    STARTUP_OUTREACH,
+    emailed_job_ids,
+    select_digest,
+)
 from jobagent.pipeline.normalize import normalize
 from tests.db.conftest import needs_db
 
@@ -195,3 +202,40 @@ def test_jobs_without_a_description_are_marked_title_only(session: Session) -> N
     assert digest is not None
     flags = {line.job_ids: line.title_only for section in digest.sections for line in section.lines}
     assert flags == {(ids[("acme", "1")],): False, (ids[("acme", "2")],): True}
+
+
+def test_startup_jobs_reach_the_startup_sections_with_a_visa_label(session: Session) -> None:
+    companies = [company("acme"), company("bolna", core.Tier.T1_STARTUP)]
+    sources = repo.sync_registry(session, companies)
+    run_id = repo.start_run(session)
+    stored = {
+        "acme": [job("acme", "1")],
+        "bolna": [
+            job("bolna", "b1"),  # Bengaluru
+            job("bolna", "b2", location="San Francisco", text="We are unable to sponsor visas."),
+            job("bolna", "b3", location="Remote"),
+        ],
+    }
+    for slug, items in stored.items():
+        repo.upsert_jobs(
+            session, run_id=run_id, source_id=sources[(slug, "greenhouse", slug)], jobs=items, complete=False
+        )
+    keys = [(j.company_slug, j.source_job_id) for items in stored.values() for j in items]
+    ids = {key: job_id for key, (job_id, _) in repo.job_ids_for(session, keys).items()}
+    for job_id in ids.values():
+        rank(session, job_id, 70, "Medium")
+    # a row stored before Brick 25 has no label: the digest works it out from the stored text
+    repo.save_descriptions(session, {ids[("bolna", "b2")]: "We are unable to sponsor visas."})
+    session.execute(update(Job).where(Job.id == ids[("bolna", "b2")]).values(visa_label=None))
+
+    digest = select_digest(session, HASH, TODAY)
+    assert digest is not None
+    got = {s.name: {(line.job_ids[0], line.visa, line.tag) for line in s.lines} for s in digest.sections}
+    assert got == {
+        INDIA: {(ids[("acme", "1")], None, None)},  # Tier 1: unchanged, no label
+        STARTUP_CAN: {
+            (ids[("bolna", "b1")], "India-based", None),
+            (ids[("bolna", "b3")], "Unknown", "Remote (unspecified)"),
+        },
+        STARTUP_OUTREACH: {(ids[("bolna", "b2")], "No sponsorship", None)},
+    }
