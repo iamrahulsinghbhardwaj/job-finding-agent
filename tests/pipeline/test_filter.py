@@ -196,14 +196,52 @@ def test_filter_countries_match_the_crawl_scope() -> None:
         (T1, 4, True, "ok"),
         (T1, 6, True, "ok"),
         (T1, 7, False, "yoe_high"),
-        (START, 2, True, "ok"),  # no YOE rule outside Tier 1
-        (START, 10, True, "ok"),
+        (START, None, True, "ok"),  # Brick 25: startups use Tier 1's range; unknown still passes
+        (START, 2, False, "yoe_low"),
+        (START, 3, True, "ok"),
+        (START, 6, True, "ok"),
+        (START, 10, False, "yoe_high"),
         (OTHER, 2, True, "ok"),
         (OTHER, 10, True, "ok"),
     ],
 )
 def test_experience_rules(tier: Tier, min_yoe: int | None, ok: bool, reason: str) -> None:
     assert passes(job(GOOD, min_yoe=min_yoe), company(tier)) == (ok, reason)
+
+
+@pytest.mark.parametrize(
+    ("title", "min_yoe", "max_yoe", "ok", "reason"),
+    [
+        ("Founding Engineer", 5, None, True, "ok"),  # "5+ years"
+        ("Founding Engineer", 7, None, False, "yoe_high"),  # "7+ years"
+        ("Founding Engineer", 0, 2, False, "yoe_low"),  # "0-2 years"
+        ("Founding Engineer", 2, 4, True, "ok"),  # a range overlapping 3-6
+        ("Founding Engineer", None, None, True, "ok"),  # unknown passes a keyword title
+        ("Senior Backend Engineer", 7, 10, False, "yoe_high"),
+    ],
+)
+def test_startup_experience_uses_tier1_range_and_overlap(
+    title: str, min_yoe: int | None, max_yoe: int | None, ok: bool, reason: str
+) -> None:
+    posting = job(title, "San Francisco, CA", min_yoe=min_yoe, max_yoe=max_yoe)
+    assert passes(posting, company(START)) == (ok, reason)
+
+
+@pytest.mark.parametrize(
+    ("title", "ok", "reason"),
+    [
+        ("Founding Engineer - Contract", False, "excluded:contract"),
+        ("Backend Engineer (Contractor)", False, "excluded:contractor"),
+        ("Software Engineer, Contract-to-Hire", False, "excluded:contract"),
+        ("Backend Engineer, Smart Contracts", True, "ok"),  # "smart contract" is not employment type
+        ("Founding Full-Stack Engineer", True, "ok"),
+    ],
+)
+def test_startup_titles(title: str, ok: bool, reason: str) -> None:
+    assert passes(job(title, "Remote"), company(START)) == (
+        ok,
+        reason if ok is False else "remote_unspecified",
+    )
 
 
 PLAIN = [
@@ -226,7 +264,8 @@ PLAIN = [
         (OTHER, None, False, "title_yoe_unknown"),
         (OTHER, 10, True, "ok"),  # no range for Other: any stated value
         (START, None, False, "title_yoe_unknown"),
-        (START, 1, True, "ok"),
+        (START, 1, False, "yoe_low"),
+        (START, 4, True, "ok"),
     ],
 )
 def test_plain_titles_need_stated_years_in_range(

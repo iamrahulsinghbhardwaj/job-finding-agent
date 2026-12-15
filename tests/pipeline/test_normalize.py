@@ -97,6 +97,7 @@ def test_normalize_maps_every_field() -> None:
         remote=False,
         url=HttpUrl("https://www.amazon.jobs/en/jobs/1"),
         posted_at=datetime(2026, 11, 20, tzinfo=UTC),
+        visa_label="India-based",
     )
 
 

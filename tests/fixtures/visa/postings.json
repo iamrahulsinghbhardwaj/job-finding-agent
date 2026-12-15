@@ -1,0 +1,82 @@
+{
+  "_note": "Real sentences from public job postings that mention sponsor / visa / authorization / relocation (fetched 14 Dec 2026; descriptions trimmed to the matching sentence). Each keeps its source URL. Used by tests/pipeline/test_visa.py.",
+  "postings": [
+    {
+      "source_url": "https://jobs.ashbyhq.com/9-mothers/fd8c2655-efe2-490e-bff8-e8fed5dbf9aa",
+      "platform": "ashby",
+      "title": "Perception Engineer",
+      "location": "Austin",
+      "excerpt": "Relocation Assistance: We want the best talent in the room"
+    },
+    {
+      "source_url": "https://jobs.ashbyhq.com/Lance/a4d0d349-2642-4f96-b8aa-f283366a1507",
+      "platform": "ashby",
+      "title": "Product Marketing Manager",
+      "location": "San Francisco",
+      "excerpt": "Manage event planning end to end, including vendors, sponsorships, booth design, logistics, promotional materials, and onsite execution"
+    },
+    {
+      "source_url": "https://jobs.ashbyhq.com/Lance/78b3572b-7e3a-4bce-b933-85da8458e916",
+      "platform": "ashby",
+      "title": "Deployment Specialist (Contract)",
+      "location": "San Francisco",
+      "excerpt": "Excited to travel often; US work authorization"
+    },
+    {
+      "source_url": "https://jobs.ashbyhq.com/idler/cce9ab39-0ab0-489d-bbf9-4df74c2baeee",
+      "platform": "ashby",
+      "title": "Research Engineer",
+      "location": "San Francisco",
+      "excerpt": "Relocation assistance"
+    },
+    {
+      "source_url": "https://jobs.ashbyhq.com/idler/68bcbc1b-5e33-435c-a256-4edfb78067d1",
+      "platform": "ashby",
+      "title": "Offensive Security RL Researcher",
+      "location": "San Francisco",
+      "excerpt": "We'd sponsor and co-publish AI security research under your name"
+    },
+    {
+      "source_url": "https://jobs.ashbyhq.com/reacher/eb598044-fa90-478d-95bf-6b067bf5f69c",
+      "platform": "ashby",
+      "title": "Partnerships Manager",
+      "location": "Los Angeles",
+      "excerpt": "Run a structured cadence (weekly to monthly depending on tier) with each account's executive sponsor"
+    },
+    {
+      "source_url": "https://jobs.ashbyhq.com/reacher/eda994a6-d7aa-4eb5-a7c5-86235663332f",
+      "platform": "ashby",
+      "title": "Executive Assistant to the CEO",
+      "location": "Los Angeles",
+      "excerpt": "Flights, hotels, visas, team visits and offsites"
+    },
+    {
+      "source_url": "https://jobs.ashbyhq.com/veritus/0d13a486-8748-4a24-b888-b5440c51e833",
+      "platform": "ashby",
+      "title": "Office Manager, Associate Manager of Operations",
+      "location": "San Francisco",
+      "excerpt": "Health Benefits: Employer sponsored medical, dental, and vision insurance for you AND your dependents"
+    },
+    {
+      "source_url": "https://www.amazon.jobs/en/jobs/10613601/senior-forward-deployed-engineer-aws-forward-deployed-engineering",
+      "platform": "amazon",
+      "title": "Senior Forward Deployed Engineer, AWS Forward Deployed Engineering",
+      "location": "London, England, GBR",
+      "excerpt": "Our employee-led and company-sponsored affinity groups promote inclusion and empower our people to take pride in what makes us unique"
+    },
+    {
+      "source_url": "https://www.amazon.jobs/en/jobs/10597850/software-development-engineer-dsp-tech",
+      "platform": "amazon",
+      "title": "Software Development Engineer, DSP Tech",
+      "location": "Hyderabad, Telangana, IND",
+      "excerpt": "We're building from the ground up with a strong vision, executive sponsorship, and the freedom to innovate across the full stack, from governed data pipelines to AI powered agentic experiences"
+    },
+    {
+      "source_url": "https://www.amazon.jobs/en/jobs/10567547/senior-software-development-engineer-fba",
+      "platform": "amazon",
+      "title": "Senior Software Development Engineer, FBA",
+      "location": "Bengaluru, Karnataka, IND",
+      "excerpt": "You'll join a dedicated pod with direct access to multiple senior and Principal SDEs for design guidance, code review, and mentorship — with a clear path to grow your scope and visibility on a VP-sponsored charter"
+    }
+  ]
+}

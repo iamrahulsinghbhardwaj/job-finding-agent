@@ -110,9 +110,14 @@ Design: [docs/HLD.md](docs/HLD.md)
   boards share one API host); gone/other company 3 runs in a row: stale, back to detection; 403: blocked, host
   stopped; `job.workplace_type`, `job.pay_text`, `job.secondary_locations` (display only, migration 0012); rank
   budget: companies.yaml jobs, then startup jobs that can be applied to, then the rest
+- [x] Visa label + startup filter (Brick 25): `pipeline/visa.py` (India-based, YC field, description phrases, Remote OK,
+  Unknown; display only, stored in `job.visa_label`); startups use Tier 1's 3–6 years with the overlap rule; table
+  tests on real sentences (`tests/fixtures/visa/`, none offered sponsorship) plus written phrases
 - [ ] Brick 26: Tier 1 Startups "Open roles" digest section (before the YC listings adapter)
   - Two subsections: "Can apply" (India, Europe hubs, remote including India: `filter.can_apply`) and
     "Outreach only" (everything else)
+  - Bare "Remote" goes under "Can apply" with its "Remote (unspecified)" label; only non-India, non-remote
+    locations go to "Outreach only". Show the visa label on every line
   - High in full, top 10 Medium; compact remainder capped at 20 lines (startups only; Tier 1 keeps its uncapped
     compact list). Show workplace type and pay text
 - [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
@@ -121,13 +126,15 @@ Design: [docs/HLD.md](docs/HLD.md)
     with open roles; check embedded JSON (Inertia `data-page`) vs HTML; trimmed fixture; stop on a login wall or 403
   - JobSource, platform `yc`, tenant = YC slug, full_listing; job id = YC's numeric id; URL = the YC job page, never
     the Work at a Startup apply link (login)
-  - RawJob gains optional salary_min/max/currency, visa_text, role_type (min_yoe/max_yoe exist); carried on
-    NormalizedJob. No salary columns here: they come with the visa-label brick
+  - RawJob gains optional salary_min/max/currency and role_type (visa_text exists since Brick 25: fill it; the visa
+    label reads it after India); carried on NormalizedJob
+  - Salary columns here: `job.salary_min`, `salary_max`, `salary_currency` (new migration), filled from YC salary,
+    and from Ashby compensation tiers / Lever salaryRange; on a duplicate the fill-empty-fields rule applies
   - Duplicates (`pipeline/dedupe.py`): same company + canonical title + country, DIFFERENT sources only. The
     company's own board record wins; fill only its empty fields (salary, visa text, yoe) from YC. No richness
     score. A job already known wins over a new duplicate. Same-source and no-country jobs are never merged
   - Tests on the fixture, including a company with zero jobs (derived from the same page)
-- [ ] Startup companies tracked even with zero openings; visa label on roles
+- [ ] Startup companies tracked even with zero openings (visa label on roles: Brick 25)
 - [x] Migrations: Signal, Outreach, Command, Digest item; company startup fields (Brick 20)
 - [x] Job-alert email source (Brick 21): `adapters/email_alerts.py`, platform `email_alert` (tenant = sender address)
   - Microsoft first (its careers API blocks plain HTTP); reads the bot inbox, never Microsoft's site

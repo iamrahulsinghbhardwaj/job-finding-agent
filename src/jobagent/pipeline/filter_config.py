@@ -97,4 +97,5 @@ EXCLUSION_ALLOWED: tuple[str, ...] = (
 # point N; one giving a range "N-M years" (min_yoe..max_yoe) is in scope if it overlaps the bounds.
 YOE_RANGE: dict[Tier, tuple[int, int]] = {
     Tier.T1: (3, 6),  # 3, not 4: Amazon's standard SDE II minimum is "3+ years"
+    Tier.T1_STARTUP: (3, 6),  # same range and overlap rule (Brick 25): 5+ passes, 7+ and 0-2 fail
 }
