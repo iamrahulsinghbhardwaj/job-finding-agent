@@ -100,6 +100,9 @@ class Source(Base):
     # Startup boards (pipeline/startup_boards): rotation, and consecutive gone/other-company runs
     last_crawled_at: Mapped[datetime | None]
     failed_runs: Mapped[int] = mapped_column(server_default=text("0"))
+    # The run that first stored this source's listing (pipeline/signals: a job from that run was
+    # already open when we found the board, so it is not a new role)
+    first_crawl_run_id: Mapped[int | None] = mapped_column(ForeignKey("run.id", ondelete="SET NULL"))
 
 
 class Run(Base):
@@ -266,6 +269,19 @@ class Signal(Base):
     url: Mapped[str | None] = mapped_column(Text)
     dedupe_key: Mapped[str] = mapped_column(String(300))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class CompanySize(Base):
+    """Team size history (pipeline/signals team_growth): a row when a size is first seen and each time it
+    changes, so the size "30+ days ago" can be read back."""
+
+    __tablename__ = "company_size"
+    __table_args__ = (Index("ix_company_size_company_id_observed_at", "company_id", "observed_at"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("company.id", ondelete="CASCADE"))
+    team_size: Mapped[int]
+    observed_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
 class Outreach(Base):

@@ -1,7 +1,8 @@
 """Map messy location strings ("Hyderabad, Telangana, IND", "Bangalore - Remote") to country/city/remote.
 
 Rules plus lookup tables, no guessing:
-- the string is split into tokens on , ; / | ( ), spaced dashes and the words "or" / "and";
+- the string is split into tokens on , ; / | ( ), spaced dashes, a spaced "&" and the words
+  "or" / "and";
 - "Remote" (alone, or glued on as in "US-Remote", "Remote in the US") sets the remote flag and is
   removed; "Hybrid" is removed without setting it;
 - a token that is not known as a whole but has inner hyphens is split on them: "US-NYC",
@@ -77,11 +78,25 @@ _CITY_TABLE: tuple[tuple[str, str, bool, tuple[str, ...]], ...] = (
     ("Munich", "DE", False, ("munich", "m\u00fcnchen")),
     ("Bucharest", "RO", False, ("bucharest",)),
     ("Vilnius", "LT", False, ("vilnius",)),
+    # seen on startup boards (Brick 26)
+    ("Los Angeles", "US", False, ("los angeles",)),
+    ("Detroit", "US", False, ("detroit",)),
+    ("Cologne", "DE", False, ("cologne", "k\u00f6ln", "koln")),
+    ("A Coru\u00f1a", "ES", False, ("a coru\u00f1a", "a coruna", "la coru\u00f1a", "la coruna")),
+    ("Montevideo", "UY", False, ("montevideo",)),
 )
 CITIES: dict[str, tuple[str, str]] = {
     alias: (name, country) for name, country, _, aliases in _CITY_TABLE for alias in aliases
 }
 HUB_CITIES: frozenset[str] = frozenset(name for name, _, is_hub, _ in _CITY_TABLE if is_hub)
+
+_US_STATE_NAMES = (
+    "alabama,alaska,arizona,arkansas,california,colorado,connecticut,delaware,florida,hawaii,idaho,"
+    "illinois,indiana,iowa,kansas,kentucky,louisiana,maine,maryland,massachusetts,michigan,minnesota,"
+    "mississippi,missouri,montana,nebraska,nevada,new hampshire,new jersey,new mexico,north carolina,"
+    "north dakota,ohio,oklahoma,oregon,pennsylvania,rhode island,south carolina,south dakota,tennessee,"
+    "texas,utah,vermont,virginia,west virginia,wisconsin,wyoming"
+)
 
 # Country names and ISO-3 codes. Includes common out-of-scope countries so their jobs are known
 # (and filtered out) rather than counted as unknown.
@@ -113,9 +128,13 @@ COUNTRIES: dict[str, str] = {
     **dict.fromkeys(("united arab emirates", "uae", "are"), "AE"),
     **dict.fromkeys(("malaysia", "mys"), "MY"),
     **dict.fromkeys(("lithuania", "ltu"), "LT"),
-    # provinces and US state names (only unambiguous ones: not "Georgia", not "Washington")
+    **dict.fromkeys(("china", "chn"), "CN"),
+    **dict.fromkeys(("uruguay", "ury"), "UY"),
+    # provinces and US state names (only unambiguous ones: not "Georgia" (a country too), not
+    # "Washington" (DC or the state: both US, but "Washington" alone stays a city question), and
+    # "New York" is the city's entry)
     **dict.fromkeys(("ontario", "quebec", "british columbia", "alberta"), "CA"),
-    **dict.fromkeys(("illinois", "california", "texas", "massachusetts", "colorado", "new jersey"), "US"),
+    **dict.fromkeys(_US_STATE_NAMES.split(","), "US"),
 }
 
 _US_STATE_CODES = (
@@ -124,7 +143,7 @@ _US_STATE_CODES = (
 )
 US_STATES = frozenset(_US_STATE_CODES.split())
 
-_SPLIT = re.compile(r"\s*[,;/|()]\s*|\s+[-\u2013\u2014]\s+|\s+(?:or|and)\s+", re.IGNORECASE)
+_SPLIT = re.compile(r"\s*[,;/|()]\s*|\s+[-\u2013\u2014&]\s+|\s+(?:or|and)\s+", re.IGNORECASE)
 _REMOTE_PREFIX = re.compile(r"^remote(?:\s+in(?:\s+the)?)?\s*[-\u2013\u2014:]?\s*", re.IGNORECASE)
 _REMOTE_SUFFIX = re.compile(r"\s*[-\u2013\u2014]?\s*remote$", re.IGNORECASE)
 _HYBRID = re.compile(r"^hybrid\b\s*[-\u2013\u2014:]?\s*|\s*[-\u2013\u2014]?\s*\bhybrid$", re.IGNORECASE)

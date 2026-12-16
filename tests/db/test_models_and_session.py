@@ -34,6 +34,7 @@ def test_tables_and_key_constraints() -> None:
     tables = Base.metadata.tables
     assert set(tables) == {
         "company",
+        "company_size",
         "source",
         "run",
         "job",
@@ -63,7 +64,7 @@ def test_jsonb_columns() -> None:
 
 def test_single_migration_head() -> None:
     script = ScriptDirectory.from_config(Config(str(REPO_ROOT / "alembic.ini")))
-    assert script.get_heads() == ["0012"]
+    assert script.get_heads() == ["0013"]
 
 
 def test_migrations_form_one_straight_chain() -> None:

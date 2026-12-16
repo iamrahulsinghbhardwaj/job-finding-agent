@@ -220,6 +220,15 @@ Agency is used only where the next step cannot be known in advance; everything e
 
 **Suggestion score** = problem-space fit (high) + fresh signal in last ~30 days (high) + stage fit, seed to Series B with 10–150 people (medium) + remote or India openness (medium), adjusted by learned preference weights.
 
+**Signals (Brick 26)** come only from data already collected, for confirmed Tier 1 Startups, found in every run (`pipeline/signals.py`; `python -m jobagent.jobs.signals --show` lists the last 14 days):
+
+- `new_batch`: the company's YC batch is the newest batch we hold or the one before it; dated by the batch's start, written once the batch has started.
+- `first_eng_post`: the company's earliest engineering job, when it is a new posting.
+- `new_role`: an engineering job first seen in the last 7 days, when it is a new posting.
+- `team_growth`: team size up at least 20% **and** at least 3 people on the size stored 30+ days ago (`company_size` history: 10 → 12 is not growth, 10 → 13 is).
+
+"Engineering" is the filter's title rule (an engineering word, no excluded word), not fit. A new posting is one stored by a run after the board's first crawl (`source.first_crawl_run_id`): what a board lists the first time we read it was already open. Each signal is stored once per (company, kind, dedupe key). News signals (`funding`, `launch`) are v2.
+
 **Learning loop.** "draft" = strong positive; "skip N reason" down-weights that reason (stack, domain, stage, location); a reply from a founder is the strongest signal. Weights are plain, editable values, never a black box.
 
 ---
@@ -230,7 +239,7 @@ Cheap deterministic steps run first, so the LLM only sees the 5–10% of jobs th
 
 1. **Normalize** every raw job to one schema: source job ID, company, title, location, apply URL, posted date, description hash. Locations map to ISO country codes; vague ones ("Multiple Locations, EMEA") go to an LLM classifier once and are cached.
 2. **Dedupe** with an upsert on (company, source job ID), tracking `first_seen` and `last_seen`. Cross-source duplicates (a YC listing and the same role on Ashby) collapse on company + normalized title + country.
-3. **Rule filter** per tier: location, title keywords, excluded words (Staff, Principal, Manager, Intern, Contract), experience 3 to 6 years for Tier 1 and Tier 1 Startups (overlap rule).
+3. **Rule filter** per tier: location, title keywords, excluded words (Staff, Principal, Manager, Intern, Contract), hardware disciplines (Mechanical, Electrical, Firmware and the like, unless the title also says Software), experience 3 to 6 years for Tier 1 and Tier 1 Startups (overlap rule).
    **Visa label** (`pipeline/visa.py`, Brick 25; display only, never a filter): one of Sponsors visa / No sponsorship / Remote OK / India-based / Unknown, the first that applies: India among the job's countries → India-based (a Bengaluru role "must be authorized to work in India" stays India-based); the YC listing's visa field (Brick 27); explicit description phrases, sentence by sentence (a negated sponsorship or a work-authorization requirement → No sponsorship, checked first; a sponsor word within 8 words of visa / H-1B / work permit / immigration → Sponsors visa; both in one posting → Unknown); a remote role whose location says anywhere / worldwide / global → Remote OK; else Unknown. Never from company size, or from a country alone. Relocation help alone, conference or benefits "sponsorship" and travel visas say nothing. Refreshed only from listings with a description (like the years); recomputed when ranking fetches a full posting. Finding (14 Dec 2026): of 541 postings searched (359 stored descriptions, 182 on the 17 startup boards) none offered sponsorship; one required US work authorization.
 4. **LLM rank** only jobs where `first_seen` is this run. Input: job description + my CV (source of truth for skills, projects and experience). Output via OpenAI Structured Outputs: score 0–100, fit (High / Medium / Low), one-line reason. Batched, small model.
 5. **Mark stale:** a job missing for 3 consecutive runs is closed.
@@ -269,10 +278,11 @@ The tables live in one Postgres database; the company row is the hub everything 
 | Table | Key fields | Notes |
 | --- | --- | --- |
 | Company | id, name, tier, source_list, india_presence, europe_presence, us_transfer_path, yc_batch, last_round_date, team_size, review_status, website, one_liner, hq_location, niche, regions, is_hiring | Tier set by me (YC-sourced: T1_STARTUP by policy); review_status = unreviewed / confirmed; unreviewed only in the Unreviewed section |
-| Source | id, company_id, kind (platform / custom / email_alert / yc), platform, tenant_config (JSON), status (active / blocked / stale), health_status, last_ok_at, expected_job_count, last_crawled_at, failed_runs | One company can have several sources; last_crawled_at and failed_runs drive the startup board crawl |
+| Source | id, company_id, kind (platform / custom / email_alert / yc), platform, tenant_config (JSON), status (active / blocked / stale), health_status, last_ok_at, expected_job_count, last_crawled_at, failed_runs, first_crawl_run_id | One company can have several sources; last_crawled_at and failed_runs drive the startup board crawl; first_crawl_run_id: jobs from that run are never "new" signals |
 | Job | id, company_id, source_id, source_job_id, title, country, city, url, posted_at, min_yoe, visa_label, workplace_type, pay_text, secondary_locations, description_hash, first_seen, last_seen, status | Unique on (company_id, source_job_id); workplace_type, pay_text and secondary_locations are display only (identity, country and filters use location_raw) |
 | Ranking | job_id, model, score, fit, reason, ranked_at | One row per job per profile version |
 | Signal | id, company_id, kind (new_batch / first_eng_post / team_growth / new_role / funding / launch), occurred_at, detail, url, dedupe_key | Drives Hot signals and suggestions. Unique on (company_id, kind, dedupe_key): batch / job id / "to:<size reached>" / url |
+| Company size | id, company_id, team_size, observed_at | A row when a size is first seen and each time it changes (YC run); team_growth reads the size stored 30+ days ago |
 | Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed), gmail_draft_id, brief_json, drafted_at, followed_up_at, last_action_at, cool_off_until | One open row per company (partial unique index); drafts only; the daily cap counts first drafts and follow-ups |
 | Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error | Reply commands; unique per Gmail message, so applied once |
 | Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its job or company; unique per (run_id, number) |

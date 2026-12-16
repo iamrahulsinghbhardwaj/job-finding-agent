@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from jobagent.core import models as core
 from jobagent.core.models import NormalizedJob, Platform
+from jobagent.db import signals
 from jobagent.db.models import Company, CvProfile, DeadLetter, Job, Ranking, Run, Source
 
 JobKey = tuple[str, str]  # (company slug, source job id): a job's identity across runs
@@ -238,6 +239,8 @@ def upsert_yc_company(
         company.regions = region_list
         session.add(company)
         session.flush()
+        if company.team_size is not None:
+            signals.record_team_size(session, company.id, company.team_size)
         return outcome
     refresh = company.source_list == YC
     if refresh:
@@ -252,6 +255,8 @@ def upsert_yc_company(
         company.tier = core.Tier.T1_STARTUP.value
         company.review_status = CONFIRMED
     session.flush()
+    if company.team_size is not None:
+        signals.record_team_size(session, company.id, company.team_size)
     return outcome
 
 
@@ -441,6 +446,15 @@ def job_ids_for(session: Session, keys: Iterable[JobKey]) -> dict[JobKey, tuple[
 def description_hash(text: str | None) -> str | None:
     """sha256 of a plain-text description; None without one (such jobs are never merged as duplicates)."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None
+
+
+def mark_first_crawl(session: Session, source_id: int, run_id: int) -> None:
+    """Record the run that first stored this source's listing (kept once set; see pipeline/signals)."""
+    session.execute(
+        update(Source)
+        .where(Source.id == source_id, Source.first_crawl_run_id.is_(None))
+        .values(first_crawl_run_id=run_id)
+    )
 
 
 def save_visa_labels(session: Session, labels: Mapping[int, str]) -> int:

@@ -7,7 +7,7 @@ from pydantic import HttpUrl
 from jobagent.core.models import Company, JobDetail, NormalizedJob, Platform, RawJob, SourceConfig, Tier
 from jobagent.core.registry import load_search_specs
 from jobagent.pipeline import filter_config as cfg
-from jobagent.pipeline.filter import filter_jobs, passes, with_details, words
+from jobagent.pipeline.filter import filter_jobs, passes, title_rejection, with_details, words
 from jobagent.pipeline.normalize import normalize
 
 T1, START, OTHER = Tier.T1, Tier.T1_STARTUP, Tier.OTHER
@@ -107,7 +107,37 @@ TITLES: list[tuple[str, bool, str]] = [
     ("Software Engineer", False, "title_yoe_unknown"),
     # founding: startups only
     ("Founding Engineer", False, "title"),
+    # hardware disciplines: dropped even with a keyword, unless the title also says "software"
+    ("Senior Mechanical Design Engineer, Mechanisms", False, "excluded:mechanical"),
+    ("Sr. Electrical Harness Engineer", False, "excluded:electrical"),
+    ("Sr. Mechatronics Engineer - Actuation & Drivetrain", False, "excluded:mechatronics"),
+    ("Senior Optomechanical Engineer", False, "excluded:optomechanical"),
+    ("Senior Hardware Engineer", False, "excluded:hardware"),
+    ("Senior RF Engineer", False, "excluded:rf"),
+    ("Senior Manufacturing Engineer", False, "excluded:manufacturing"),
+    ("Senior Civil Engineer", False, "excluded:civil"),
+    ("Senior Chemical Engineer", False, "excluded:chemical"),
+    ("Senior Firmware Engineer", False, "excluded:firmware"),
+    ("Senior Software Engineer, Hardware Health", True, "ok"),
+    ("Senior Software Engineer, Manufacturing Infrastructure", True, "ok"),
+    ("Senior Platform Engineer, Performance", True, "ok"),  # "rf" only as a whole word
 ]
+
+
+@pytest.mark.parametrize(
+    ("title", "reason"),
+    [
+        ("Optomechanical Engineer", "excluded:optomechanical"),
+        ("Mechatronics Engineer", "excluded:mechatronics"),
+        ("Firmware Engineer", "excluded:firmware"),
+        ("Founding Engineer", None),
+        ("Backend Engineer", None),
+        ("ML Engineer", None),
+        ("Systems Software Engineer, First Party Hardware", None),
+    ],
+)
+def test_title_rejection_hardware(title: str, reason: str | None) -> None:
+    assert title_rejection(title) == reason
 
 
 @pytest.mark.parametrize(("title", "ok", "reason"), TITLES)

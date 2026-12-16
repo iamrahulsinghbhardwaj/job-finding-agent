@@ -96,6 +96,14 @@ Design: [docs/HLD.md](docs/HLD.md)
 
 ## Phase 2 · Startups (weeks 4–5)
 
+- [x] Migrations: Signal, Outreach, Command, Digest item; company startup fields (Brick 20)
+- [x] Job-alert email source (Brick 21): `adapters/email_alerts.py`, platform `email_alert` (tenant = sender address)
+  - Microsoft first (its careers API blocks plain HTTP); reads the bot inbox, never Microsoft's site
+  - Exact From match + Gmail's DKIM pass (aligned with the From domain, or `extra.dkim_domains`); rejects counted
+  - Processed Gmail ids in the crawl ledger; same job in two alerts yielded once; job id from the job URL path
+  - No description: `has_description=False`, digest line says "ranked on title only"
+  - `prefiltered: true` per source: the filter skips the title-keyword/level and experience rules only
+  - `health_check`: a verified alert within `extra.alert_max_gap_days` (default 7)
 - [x] YC directory ingestion (Brick 22): `ingest/yc_directory.py`, `python -m jobagent.jobs.yc`; daily; newest 2
   batches + upcoming relaxed, older batches within 4 years hiring + 10–500; stop rule recorded in `ingest_run`
 - [x] Board detection (Brick 23): `pipeline/board_detect.py`, `python -m jobagent.jobs.boards`; finds each
@@ -121,10 +129,13 @@ Design: [docs/HLD.md](docs/HLD.md)
   Medium rule as Tier 1, Low never sent
   - [ ] Still open: compact remainder capped at 20 lines (startups only); show workplace type and pay text; hide
     postings older than a cut-off?; a short list for Low founding-engineer roles?
-- [ ] Brick 26: signals from data we already collect (`pipeline/signals.py`, `python -m jobagent.jobs.signals
-  --show`): new_batch, first_eng_post, new_role, team_growth (size history); plus location parser patterns for
-  startup jobs with no country
-- [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
+- [x] Signals from data we already collect (Brick 26): `pipeline/signals.py` runs in every run (counts in the
+  run summary); `python -m jobagent.jobs.signals --show` (last 14 days by kind; names locally only). Confirmed Tier 1
+  Startups only. new_batch (newest batch we hold or the one before, dated by the batch's start, once started);
+  first_eng_post and new_role (engineering title by the filter's word lists; never a job from the board's first
+  crawl: `source.first_crawl_run_id`; new_role within 7 days); team_growth (>= 20% AND >= 3 people over the size
+  stored 30+ days ago: `company_size` history, migration 0013). Idempotent on (company, kind, dedupe key). Location
+  parser: US cities/states, Cologne, A Coruña, Montevideo, China, spaced "&"
 - [ ] Brick 27: YC job listings adapter, `adapters/yc_jobs.py` (salary, experience, visa fields)
   - Source: `ycombinator.com/companies/<slug>/jobs` (public; robots.txt allows it). ONE live fetch of one company
     with open roles; check embedded JSON (Inertia `data-page`) vs HTML; trimmed fixture; stop on a login wall or 403
@@ -138,22 +149,15 @@ Design: [docs/HLD.md](docs/HLD.md)
     company's own board record wins; fill only its empty fields (salary, visa text, yoe) from YC. No richness
     score. A job already known wins over a new duplicate. Same-source and no-country jobs are never merged
   - Tests on the fixture, including a company with zero jobs (derived from the same page)
-- [ ] Startup companies tracked even with zero openings (visa label on roles: Brick 25)
-- [x] Migrations: Signal, Outreach, Command, Digest item; company startup fields (Brick 20)
-- [x] Job-alert email source (Brick 21): `adapters/email_alerts.py`, platform `email_alert` (tenant = sender address)
-  - Microsoft first (its careers API blocks plain HTTP); reads the bot inbox, never Microsoft's site
-  - Exact From match + Gmail's DKIM pass (aligned with the From domain, or `extra.dkim_domains`); rejects counted
-  - Processed Gmail ids in the crawl ledger; same job in two alerts yielded once; job id from the job URL path
-  - No description: `has_description=False`, digest line says "ranked on title only"
-  - `prefiltered: true` per source: the filter skips the title-keyword/level and experience rules only
-  - `health_check`: a verified alert within `extra.alert_max_gap_days` (default 7)
-- [ ] Signal detection: funding round, new batch, launch, first engineering post
-- [ ] Take-your-shot scorer: 3–5 per run, max 2 per niche, 60-day cool-off
-- [ ] Research agent: brief + Gmail draft (10-step limit, public contacts only, never sends)
-- [ ] Reply-command parser: `draft N`, `skip N reason`, `snooze N`, `confirm N tier`
-- [ ] Outreach tracker: drafted → sent → followed_up → replied; one follow-up after 7 days; 5 drafts/day cap
-- [ ] Brick 31: auto-close outreach rows in `followed_up` with no reply after 14 days (starts the 60-day cool-off)
-- [ ] Digest sections: Hot signals, Take your shot, Outreach tracker (Open roles: done before Brick 26)
+- [ ] Brick 28: take-your-shot scorer: 3–5 per run, max 2 per niche, 60-day cool-off (suggestion score, HLD §6)
+  - Startup companies are tracked and scored even with zero openings
+- [ ] Brick 29: digest sections: Hot signals, Take your shot, Unreviewed companies with confirm hints
+- [ ] Brick 30: reply-command parser: `draft N`, `skip N reason`, `snooze N`, `confirm N tier`
+- [ ] Brick 31: research agent: brief + Gmail draft (10-step limit, public contacts only, never sends)
+- [ ] Brick 32: cold-email drafts + outreach tracker: drafted → sent → followed_up → replied; 5 drafts/day cap
+  - One follow-up after 7 days; auto-close `followed_up` rows with no reply after 14 days (starts the 60-day
+    cool-off)
+  - Outreach tracker digest section, and a "Commands applied" block
 - [ ] **Gate:** first cold email sent from an agent draft
 
 ## Phase 3 · Agents + hardening (weeks 6–8)
@@ -175,5 +179,6 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [ ] 4-week Other check (starts once the Tier 1 list and Tier 1 Startups are live): count High India roles per week from Tier 1 + Tier 1 Startups. If the 4-week average is < 5/week, add the Other tier: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`) via job-alert emails (Brick 21 parser; Workday adapter only if several have no alerts), and an "Other — India" digest section (High only, at most 5, compact rows below Tier 1, twice a day). Otherwise, no Other tier
 - [ ] Learned preference weights from replies
 - [ ] Tracker sheet export (Company + Outreach)
-- [ ] Unreviewed companies: confirm tier by reply
+- [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
+- [ ] News signals: funding round, launch (signal kinds `funding` / `launch` exist since Brick 20)
 - [ ] Public write-up + demo in README

@@ -65,6 +65,7 @@ from jobagent.pipeline.filter import FilterReport, filter_jobs
 from jobagent.pipeline.normalize import NormalizeStats
 from jobagent.pipeline.profile import CvError, OverridesError, ProfileError, ProfileSync, ensure_profile
 from jobagent.pipeline.rank import DEFAULT_TOKEN_BUDGET, RankRun, rank_survivors
+from jobagent.pipeline.signals import detect as detect_signals
 
 COLUMNS = ("company", "sources", "fetched", "new", "errors", "unknown_loc")
 FILTER_COLUMNS = ("company", "jobs", "passed", "passed_new")
@@ -143,7 +144,8 @@ def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
     return lines
 
 
-def format_summary(result: CrawlResult) -> str:
+def format_summary(result: CrawlResult, signals: str | None = None) -> str:
+    """The crawl table and the run line, then the signals line when the step ran."""
     lines = _table(COLUMNS, [row.cells() for row in company_rows(result.outcomes)])
 
     fetched = [o for o in result.outcomes if not o.blocked]
@@ -156,6 +158,8 @@ def format_summary(result: CrawlResult) -> str:
         f"{sum(o.errors for o in fetched)} errors, "
         f"{stats.unknown_share:.1%} unknown location",
     ]
+    if signals:
+        lines.append(signals)
     return "\n".join(lines)
 
 
@@ -257,6 +261,7 @@ class RunOutput:
     board_note: str | None = None  # the board-detection step (counts only)
     startup_note: str | None = None  # the startup-board crawl (counts only)
     startup_slugs: frozenset[str] = frozenset()  # companies crawled through startup boards
+    signal_note: str | None = None  # signals found from stored data (counts only)
 
 
 @dataclass(frozen=True)
@@ -391,6 +396,7 @@ async def _run(
         board_note = await _board_step(session, http, boards)
         startups, startup_note = _startup_crawl(session, startup)
         result = await crawl(session, companies, specs, http=http, startups=startups)
+        signal_note = signals_step(session)
         extra = startup_companies(startups)
         companies = companies + [c for c in extra if c.slug not in {k.slug for k in companies}]
         survivors, report, passed_new = filter_run(result, companies)
@@ -403,6 +409,7 @@ async def _run(
             board_note=board_note,
             startup_note=result.startup.summary() if result.startup else startup_note,
             startup_slugs=frozenset(c.slug for c in extra),
+            signal_note=signal_note,
         )
         missing = [name.upper() for name in RANK_SETTINGS if getattr(settings, name) is None]
         if missing:
@@ -443,6 +450,19 @@ async def _run(
         finally:
             await client.close()
         return _with(output, rank=ranked, ledger=ledger, profile=profile)
+
+
+def signals_step(session: Session) -> str:
+    """Signals from what this run stored (pipeline/signals), committed on their own. Any failure is
+    reported in the run summary as "signals: failed (<ErrorType>)" and never stops ranking or the
+    digest; the type only, never the message (it can quote values)."""
+    try:
+        report = detect_signals(session, now_utc())
+        session.commit()
+    except Exception as exc:  # a signals bug must not cost the digest
+        session.rollback()
+        return f"signals: failed ({type(exc).__name__})"
+    return report.summary()
 
 
 def _with(output: RunOutput, **changes: Any) -> RunOutput:
@@ -511,7 +531,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for note in (output.yc_note, output.board_note, output.startup_note):
         if note:
             print(note)
-    print(format_summary(output.crawl))
+    print(format_summary(output.crawl, output.signal_note))
     print(format_filter(output.report, output.passed_new, output.startup_slugs))
     if output.rank is not None and output.ledger is not None:
         print(format_rank(output.rank, output.ledger))
