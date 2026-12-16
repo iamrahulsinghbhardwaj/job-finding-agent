@@ -9,6 +9,8 @@ Each signal has a dedupe_key built per kind, so re-reading a source never stores
 | team_growth             | "to:<new size>"       | size reached (12->20 seen twice = one)   |
 | funding, launch         | the URL               | announcement                             |
 
+Team size history (company_size) lives here too: team_growth reads the size stored 30+ days ago.
+
 Functions take a Session and never commit (the caller owns the transaction).
 """
 
@@ -20,7 +22,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from jobagent.core.clock import aware
-from jobagent.db.models import Signal
+from jobagent.db.models import CompanySize, Signal
 
 NEW_BATCH = "new_batch"
 FIRST_ENG_POST = "first_eng_post"
@@ -99,3 +101,36 @@ def recent_signals(session: Session, since: datetime, company_id: int | None = N
     if company_id is not None:
         stmt = stmt.where(Signal.company_id == company_id)
     return session.scalars(stmt.order_by(Signal.occurred_at.desc(), Signal.id.desc())).all()
+
+
+def record_team_size(
+    session: Session, company_id: int, size: int, observed_at: datetime | None = None
+) -> bool:
+    """Store a team size if it differs from the latest stored one (first sight included); True if stored.
+    observed_at defaults to the database's now()."""
+    last = session.execute(
+        select(CompanySize.team_size)
+        .where(CompanySize.company_id == company_id)
+        .order_by(CompanySize.observed_at.desc(), CompanySize.id.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if last == size:
+        return False
+    values: dict[str, object] = {"company_id": company_id, "team_size": size}
+    if observed_at is not None:
+        values["observed_at"] = aware(observed_at, "observed_at")
+    session.execute(insert(CompanySize).values(**values))
+    return True
+
+
+def sizes_at(session: Session, at: datetime) -> dict[int, tuple[int, datetime]]:
+    """company id -> (team size, observed_at) of the latest stored size at or before `at`."""
+    stmt = (
+        select(CompanySize.company_id, CompanySize.team_size, CompanySize.observed_at)
+        .where(CompanySize.observed_at <= aware(at, "at"))
+        .order_by(CompanySize.company_id, CompanySize.observed_at.desc(), CompanySize.id.desc())
+    )
+    latest: dict[int, tuple[int, datetime]] = {}
+    for r in session.execute(stmt):
+        latest.setdefault(r.company_id, (r.team_size, r.observed_at))  # the first row is the latest
+    return latest

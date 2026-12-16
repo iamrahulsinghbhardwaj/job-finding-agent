@@ -52,14 +52,9 @@ def passes(job: NormalizedJob, company: Company) -> tuple[bool, str]:
         return False, location
 
     title = words(job.title_canonical)
-    allowed = title
-    for phrase in cfg.EXCLUSION_ALLOWED:
-        allowed = allowed.replace(f" {phrase} ", " ")
-    for word in cfg.EXCLUDED_WORDS:
-        if _has(allowed, word):
-            return False, f"excluded:{word}"
-    if not any(_has(title, word) for word in cfg.ENGINEERING_WORDS):
-        return False, NOT_ENGINEERING
+    rejected = title_rejection(job.title_canonical)
+    if rejected is not None:
+        return False, rejected
     if is_prefiltered(job, company):
         return True, location
     keywords = cfg.TITLE_KEYWORDS + (cfg.STARTUP_TITLE_KEYWORDS if tier is Tier.T1_STARTUP else ())
@@ -74,6 +69,25 @@ def passes(job: NormalizedJob, company: Company) -> tuple[bool, str]:
     if experience != OK:
         return False, experience
     return True, location
+
+
+def title_rejection(title: str) -> str | None:
+    """Why a title is not an engineering role: "excluded:<word>" or NOT_ENGINEERING; None if it is one.
+    Title only (no location, level or years): pipeline/signals uses it for "an engineering role"."""
+    title_words = words(title)
+    allowed = title_words
+    for phrase in cfg.EXCLUSION_ALLOWED:
+        allowed = allowed.replace(f" {phrase} ", " ")
+    for word in cfg.EXCLUDED_WORDS:
+        if _has(allowed, word):
+            return f"excluded:{word}"
+    if not any(_has(title_words, word) for word in cfg.HARDWARE_EXEMPT):
+        for word in cfg.HARDWARE_WORDS:
+            if _has(title_words, word):
+                return f"excluded:{word}"
+    if not any(_has(title_words, word) for word in cfg.ENGINEERING_WORDS):
+        return NOT_ENGINEERING
+    return None
 
 
 def can_apply(job: NormalizedJob) -> bool:

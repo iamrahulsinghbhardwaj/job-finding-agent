@@ -155,3 +155,28 @@ def test_all_hld_europe_hubs_are_mapped() -> None:
 def test_only_hld_hubs_are_hubs() -> None:
     assert "San Francisco" not in HUB_CITIES
     assert len(HUB_CITIES) == 9 + 8  # India hubs + Europe hubs
+
+
+# Startup-board locations that had no country (prod database, 15 Dec 2026; Brick 26), one per pattern.
+STARTUP_CASES = [
+    ("Los Angeles", "US", ("US",), "Los Angeles", False),  # a US city
+    ("Detroit", "US", ("US",), "Detroit", False),
+    ("Florida", "US", ("US",), None, False),  # a US state name
+    ("Pennsylvania", "US", ("US",), None, False),
+    ("Washington & Oregon", "US", ("US",), None, False),  # "&" splits; Oregon names the country
+    ("Cologne", "DE", ("DE",), "Cologne", False),  # European cities outside the hubs
+    ("A Coru\u00f1a", "ES", ("ES",), "A Coru\u00f1a", False),
+    ("Montevideo", "UY", ("UY",), "Montevideo", False),
+    ("China", "CN", ("CN",), None, False),  # a country name
+    # still no country, on purpose
+    ("Georgia", None, (), None, False),  # the US state or the country: ambiguous
+    ("Remote South America", None, (), None, True),  # a region, not a country
+    ("Remote", None, (), None, True),  # bare remote: "Remote (unspecified)" in the digest
+]
+
+
+@pytest.mark.parametrize(("raw", "country", "countries", "city", "remote"), STARTUP_CASES)
+def test_startup_board_patterns(
+    raw: str, country: str | None, countries: tuple[str, ...], city: str | None, remote: bool
+) -> None:
+    assert parse_location(raw) == Location(country=country, countries=countries, city=city, remote=remote)

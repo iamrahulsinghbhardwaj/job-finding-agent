@@ -84,6 +84,23 @@ EXCLUDED_WORDS: tuple[str, ...] = (
     "contract to hire",
 )
 
+# Hardware disciplines (Brick 26): a title with one of these is dropped (all tiers) unless it also says
+# "software" ("Software Engineer, Hardware Health" and "Software Engineer, Manufacturing Infrastructure"
+# stay). Firmware is embedded work, not the backend/ML roles this agent looks for.
+HARDWARE_WORDS: tuple[str, ...] = (
+    "mechanical",
+    "optomechanical",
+    "mechatronics",
+    "electrical",
+    "hardware",
+    "rf",
+    "manufacturing",
+    "civil",
+    "chemical",
+    "firmware",
+)
+HARDWARE_EXEMPT: tuple[str, ...] = ("software",)
+
 # Phrases removed from the title BEFORE the exclusion check, so their words never exclude it.
 EXCLUSION_ALLOWED: tuple[str, ...] = (
     "member of technical staff",

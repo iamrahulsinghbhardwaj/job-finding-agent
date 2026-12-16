@@ -44,6 +44,10 @@ def test_summary_table_groups_sources_by_company() -> None:
         "",
         "run 7: 3 sources fetched, 1 blocked, 1,220 jobs, 60 new, 1 errors, 0.7% unknown location",
     ]
+    assert format_summary(result, "signals: failed (OperationalError)").splitlines()[-2:] == [
+        "run 7: 3 sources fetched, 1 blocked, 1,220 jobs, 60 new, 1 errors, 0.7% unknown location",
+        "signals: failed (OperationalError)",
+    ]
 
 
 def test_unknown_company_exits_1(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

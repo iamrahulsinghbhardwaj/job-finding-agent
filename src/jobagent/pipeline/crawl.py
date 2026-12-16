@@ -363,6 +363,7 @@ def _store(session: Session, run_id: int, plan: _Plan, result: _Fetched) -> _Sto
                 complete=complete,
                 raw_sample=sample,
             )
+            repo.mark_first_crawl(session, plan.source_id, run_id)
             if ledger.started:  # paged source: save which queries are now backfilled
                 repo.save_backfilled(session, plan.source_id, ledger.updated_backfilled())
         stored = _crawled(jobs, plan.known)
