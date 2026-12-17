@@ -40,6 +40,7 @@ def upsert_jobs(
     jobs: Sequence[NormalizedJob],
     complete: bool,
     raw_sample: Mapping[str, Any] | None = None,
+    keep_posted_at: bool = False,
 ) -> set[int]:
     """Insert or refresh jobs for one source; return the ids of jobs first seen in this run.
 
@@ -49,6 +50,8 @@ def upsert_jobs(
     An empty complete batch is NOT counted: a source returning nothing is more likely broken
     than empty, and must not mark every job stale.
     `raw_sample` (one listing as the source sent it) is kept on the Source for debugging.
+    `keep_posted_at`: the source's date is approximate (YC's "28 days"), so the first one is kept;
+    otherwise a newer date replaces it.
     """
     company_id = session.execute(select(Source.company_id).where(Source.id == source_id)).scalar_one()
     unique = list({job.source_job_id: job for job in reversed(jobs)}.values())[::-1]  # first wins
@@ -86,7 +89,15 @@ def upsert_jobs(
                     "workplace_type": stmt.excluded.workplace_type,
                     "pay_text": stmt.excluded.pay_text,
                     "secondary_locations": stmt.excluded.secondary_locations,
-                    "posted_at": func.coalesce(stmt.excluded.posted_at, Job.posted_at),
+                    "visa_text": stmt.excluded.visa_text,
+                    "salary_min": stmt.excluded.salary_min,
+                    "salary_max": stmt.excluded.salary_max,
+                    "salary_currency": stmt.excluded.salary_currency,
+                    "posted_at": (
+                        func.coalesce(Job.posted_at, stmt.excluded.posted_at)
+                        if keep_posted_at
+                        else func.coalesce(stmt.excluded.posted_at, Job.posted_at)
+                    ),
                     "last_seen": func.now(),
                     "last_seen_run_id": run_id,
                     "missed_runs": 0,
@@ -243,6 +254,7 @@ def upsert_yc_company(
             signals.record_team_size(session, company.id, company.team_size)
         return outcome
     refresh = company.source_list == YC
+    was_hiring = company.is_hiring
     if refresh:
         company.name = name
     for field in _YC_FIELDS:
@@ -257,7 +269,25 @@ def upsert_yc_company(
     session.flush()
     if company.team_size is not None:
         signals.record_team_size(session, company.id, company.team_size)
+    if was_hiring is not None and company.is_hiring is not None and company.is_hiring != was_hiring:
+        reactivate_yc_page(session, company.id)
     return outcome
+
+
+def reactivate_yc_page(session: Session, company_id: int) -> int:
+    """The company's hiring changed: a YC jobs page stopped after repeated 404s (db/yc_jobs) is
+    fetched again. Returns the number of sources reactivated."""
+    result = session.execute(
+        update(Source)
+        .where(
+            Source.company_id == company_id,
+            Source.platform == core.Platform.YC.value,
+            Source.status == STALE,
+        )
+        .values(status=ACTIVE, failed_runs=0)
+        .returning(Source.id)
+    )
+    return len(result.all())
 
 
 def yc_outcome(company: Company | None, slug: str, registry_slugs: AbstractSet[str]) -> str:
@@ -401,6 +431,10 @@ def _row(job: NormalizedJob, company_id: int, source_id: int, run_id: int) -> di
         "pay_text": job.pay_text,
         "secondary_locations": job.secondary_locations or None,
         "visa_label": job.visa_label,
+        "visa_text": job.visa_text,
+        "salary_min": job.salary.min if job.salary else None,
+        "salary_max": job.salary.max if job.salary else None,
+        "salary_currency": job.salary.currency if job.salary else None,
         "first_seen_run_id": run_id,
         "last_seen_run_id": run_id,
     }
@@ -569,9 +603,18 @@ def sending_runs(session: Session) -> list[Run]:
 
 def held_job_ids(session: Session) -> frozenset[int]:
     """Job ids never to put in a new digest: those sent, and those whose send is still unknown
-    ("sending", until reconcile settles it). Only a "failed" run's jobs go out again."""
+    ("sending", until reconcile settles it). Only a "failed" run's jobs go out again.
+    A YC job and the board job it was ever merged into (pipeline/dedupe; the link is kept even when
+    the YC row is active again because the board job went) are one role: either sent holds both."""
     statuses = (DIGEST_SENT, DIGEST_SENDING)
     ids = session.scalars(
         select(func.unnest(Run.emailed_job_ids)).where(Run.digest_status.in_(statuses)).distinct()
     )
-    return frozenset(int(i) for i in ids)
+    held = frozenset(int(i) for i in ids)
+    if not held:
+        return held
+    boards = session.scalars(
+        select(Job.merged_into_id).where(Job.id.in_(held), Job.merged_into_id.is_not(None)).distinct()
+    )
+    yc_rows = session.scalars(select(Job.id).where(Job.merged_into_id.in_(held)))
+    return held | frozenset(i for i in boards if i is not None) | frozenset(yc_rows)

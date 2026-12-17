@@ -9,7 +9,9 @@ Sections:
 - Tier 1 Startups, Can apply: India or a Europe hub, or no country at all (bare "Remote" is tagged
   "Remote (unspecified)", anything else "Location unclear"); never Outreach only;
 - Tier 1 Startups, Outreach only: every other location (US, Singapore, ...).
-Startup lines also carry the visa label (pipeline/visa.py).
+Startup lines also carry the visa label (pipeline/visa.py). Full lines show the pay: the board's own
+pay text, else the structured yearly salary (e.g. GBP 90000-150000 shows as "£90K", en dash, "£150K").
+Warnings (the YC directory or the YC job pages blocked 3 runs in a row) are shown above the sections.
 
 Every section follows one rule: all High jobs in full; the top MEDIUM_FULL Medium jobs in full;
 every other Medium job as a compact row (score, company, title, city, link). Nothing is held back:
@@ -27,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jobagent.db import repo
+from jobagent.db import yc_jobs as yc_store
 from jobagent.db.models import Company, Job, Ranking
 from jobagent.pipeline import filter_config as cfg
 from jobagent.pipeline.locations import parse_location
@@ -49,6 +52,7 @@ SUBJECT_NAMES = {
 T1 = "T1"
 T1_STARTUP = "T1_STARTUP"
 LOCATION_UNCLEAR = "Location unclear"
+_SALARY_SYMBOLS = {"USD": "$", "GBP": "\u00a3", "EUR": "\u20ac", "INR": "\u20b9"}
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,7 @@ class DigestLine:
     rule: bool = False  # scored by the rule fallback, not the LLM
     title_only: bool = False  # no description was available: ranked on title and location only
     visa: str | None = None  # startup lines only: the visa label
+    pay: str | None = None  # the board's pay text, else the structured salary
     tag: str | None = None  # startup lines without a country: "Remote (unspecified)" / "Location unclear"
 
     @property
@@ -95,6 +100,7 @@ class Digest:
     sections: list[Section]
     subject: str
     today: date
+    warnings: tuple[str, ...] = ()  # shown above the sections (counts and hosts only)
 
     @property
     def job_ids(self) -> frozenset[int]:
@@ -128,6 +134,8 @@ class DigestRow:
     title_only: bool = False  # no stored description (e.g. a job-alert email): ranked on title only
     tier: str = T1
     visa_label: str | None = None  # stored label; None on rows stored before it existed
+    pay_text: str | None = None
+    salary: tuple[int, int, str] | None = None  # (min, max, currency), yearly
 
 
 def emailed_job_ids(session: Session) -> frozenset[int]:
@@ -139,10 +147,10 @@ def select_digest(session: Session, effective_profile_hash: str, today: date) ->
     """The next digest, or None when there is nothing new to send."""
     emailed = emailed_job_ids(session)
     rows = [r for r in _rows(session, effective_profile_hash) if r.job_id not in emailed]
-    return build_digest(rows, today)
+    return build_digest(rows, today, warnings=yc_store.warnings(session))
 
 
-def build_digest(rows: Iterable[DigestRow], today: date) -> Digest | None:
+def build_digest(rows: Iterable[DigestRow], today: date, warnings: tuple[str, ...] = ()) -> Digest | None:
     """Pure: qualified rows -> sections, merged and ordered; None when empty."""
     by_section: dict[str, list[DigestRow]] = {name: [] for name in SECTIONS}
     for row in rows:
@@ -155,7 +163,7 @@ def build_digest(rows: Iterable[DigestRow], today: date) -> Digest | None:
     sections = [s for s in sections if s.count]
     if not sections:
         return None
-    return Digest(sections, subject_for(sections), today)
+    return Digest(sections, subject_for(sections), today, warnings)
 
 
 def subject_for(sections: Sequence[Section]) -> str:
@@ -170,6 +178,27 @@ def yoe_text(min_yoe: int | None, max_yoe: int | None) -> str:
     if max_yoe is not None and max_yoe != min_yoe:
         return f"{min_yoe}\u2013{max_yoe} yrs"
     return f"{min_yoe}+ yrs"
+
+
+def salary_text(salary: tuple[int, int, str] | None) -> str | None:
+    """(90000, 150000, "GBP") -> "£90K" + en dash + "£150K".
+    A currency without a symbol: "CAD 90K" + en dash + "150K"."""
+    if salary is None:
+        return None
+    low, high, currency = salary
+    symbol = _SALARY_SYMBOLS.get(currency)
+    amount = _short_amount(low) if low == high else f"{_short_amount(low)}\u2013{_short_amount(high)}"
+    if symbol is None:
+        return f"{currency} {amount}"
+    return symbol + amount.replace("\u2013", "\u2013" + symbol)
+
+
+def _short_amount(value: int) -> str:
+    if value >= 1_000_000:
+        return f"{value / 1_000_000:.2f}".rstrip("0").rstrip(".") + "M"
+    if value >= 1_000:
+        return f"{value / 1_000:.1f}".rstrip("0").rstrip(".") + "K"
+    return str(value)
 
 
 def days_since(posted_at: datetime | None, today: date) -> int | None:
@@ -202,6 +231,10 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
             Job.description_hash,
             Job.description_text,
             Job.visa_label,
+            Job.pay_text,
+            Job.salary_min,
+            Job.salary_max,
+            Job.salary_currency,
         )
         .join(Job, Job.id == Ranking.job_id)
         .join(Company, Company.id == Job.company_id)
@@ -238,6 +271,8 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
                 title_only=not r.description_text,
                 tier=r.tier,
                 visa_label=r.visa_label or _visa_now(r.location_raw, r.description_text),
+                pay_text=r.pay_text,
+                salary=_salary(r.salary_min, r.salary_max, r.salary_currency),
             )
         )
     return rows
@@ -324,7 +359,12 @@ def _line(group: list[DigestRow], today: date, stars: bool) -> DigestLine:
         title_only=best.title_only,
         visa=best.visa_label if best.tier == T1_STARTUP else None,
         tag=_tag(best),
+        pay=best.pay_text or salary_text(best.salary),
     )
+
+
+def _salary(low: int | None, high: int | None, currency: str | None) -> tuple[int, int, str] | None:
+    return (low, high, currency) if low is not None and high is not None and currency else None
 
 
 def _tag(row: DigestRow) -> str | None:

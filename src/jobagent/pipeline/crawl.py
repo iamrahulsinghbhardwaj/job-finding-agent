@@ -37,7 +37,16 @@ from sqlalchemy.orm import Session
 from jobagent.adapters import build_source
 from jobagent.core.contracts import JobSource, QueryLedger
 from jobagent.core.http import FetchError, PoliteClient
-from jobagent.core.models import Company, NormalizedJob, RawJob, SearchSpec, SourceConfig, SourceStatus, Tier
+from jobagent.core.models import (
+    Company,
+    NormalizedJob,
+    Platform,
+    RawJob,
+    SearchSpec,
+    SourceConfig,
+    SourceStatus,
+    Tier,
+)
 from jobagent.db import repo
 from jobagent.db import startup_boards as board_store
 from jobagent.db.startup_boards import StartupBoard
@@ -362,6 +371,7 @@ def _store(session: Session, run_id: int, plan: _Plan, result: _Fetched) -> _Sto
                 jobs=jobs,
                 complete=complete,
                 raw_sample=sample,
+                keep_posted_at=plan.config.platform is Platform.YC,  # YC dates are "N days" ago
             )
             repo.mark_first_crawl(session, plan.source_id, run_id)
             if ledger.started:  # paged source: save which queries are now backfilled
@@ -377,6 +387,32 @@ def _store(session: Session, run_id: int, plan: _Plan, result: _Fetched) -> _Sto
     outcome.new = len(new)
     outcome.errors = len(errors)
     return _Stored(outcome, new, stored)
+
+
+@dataclass(frozen=True)
+class StoredListing:
+    outcome: SourceOutcome
+    new_job_ids: AbstractSet[int]
+    jobs: list[CrawledJob]
+
+
+def store_listing(
+    session: Session,
+    run_id: int,
+    *,
+    company: Company,
+    config: SourceConfig,
+    source_id: int,
+    known: frozenset[str],
+    raws: list[RawJob],
+    full_listing: bool,
+    error: str | None,
+) -> StoredListing:
+    """Store one source's fetch outside the crawl (the YC jobs step): the same normalize, upsert,
+    first-crawl marker and dead letters as a crawled source."""
+    plan = _Plan(company, config, source_id, known, QueryLedger())
+    stored = _store(session, run_id, plan, _Fetched(raws, full_listing=full_listing, error=error))
+    return StoredListing(stored.outcome, stored.new_job_ids, stored.jobs)
 
 
 def _crawled(jobs: Sequence[NormalizedJob], known: AbstractSet[str]) -> list[CrawledJob]:

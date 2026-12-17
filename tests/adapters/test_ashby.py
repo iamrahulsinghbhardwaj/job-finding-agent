@@ -9,7 +9,7 @@ import respx
 from jobagent.adapters.ashby import AshbySource
 from jobagent.core.contracts import JobSource
 from jobagent.core.http import BlockedError, FetchError, PoliteClient
-from jobagent.core.models import Company, SearchSpec
+from jobagent.core.models import Company, Salary, SearchSpec
 from tests.adapters.conftest import load_fixture
 
 BOARD_URL = "https://api.ashbyhq.com/posting-api/job-board/openai"
@@ -258,6 +258,7 @@ async def test_revion_live_board_keeps_location_workplace_and_pay(http: PoliteCl
     assert (job.workplace_type, job.pay_text) == ("onsite", f"$150K {dash} $275K {bullet} Offers Equity")
     assert job.secondary_locations == ""
     assert job.has_description
+    assert job.salary == Salary(min=150_000, max=275_000, currency="USD")  # the Salary component
 
 
 @respx.mock
@@ -302,3 +303,33 @@ async def test_pay_only_when_the_board_shows_it(source: AshbySource, board: dict
     pay = {job.source_job_id: job.pay_text async for job in source.search(SPEC, frozenset())}
     assert pay["a"] == shown["compensation"]["compensationTierSummary"]
     assert (pay["b"], pay["c"]) == (None, None)
+
+
+def _tier(currency: str, low: int, high: int, interval: str = "1 YEAR") -> dict[str, Any]:
+    salary = {"compensationType": "Salary", "interval": interval, "currencyCode": currency}
+    return {"components": [salary | {"minValue": low, "maxValue": high}]}
+
+
+@pytest.mark.parametrize(
+    ("tiers", "salary"),
+    [
+        (
+            [_tier("USD", 150_000, 200_000), _tier("USD", 180_000, 250_000)],
+            Salary(min=150_000, max=250_000, currency="USD"),
+        ),
+        ([_tier("USD", 150_000, 200_000), _tier("GBP", 90_000, 120_000)], None),  # mixed currencies
+        ([_tier("USD", 50, 80, interval="1 HOUR")], None),  # hourly: not a yearly salary
+        ([], None),
+    ],
+)
+@respx.mock
+async def test_structured_salary(
+    source: AshbySource, board: dict[str, Any], tiers: list[dict[str, Any]], salary: Salary | None
+) -> None:
+    item = copy.deepcopy(board["jobs"][0]) | {"isListed": True}
+    item["compensation"] = {"compensationTiers": tiers}
+    hidden = copy.deepcopy(item) | {"id": "hidden", "shouldDisplayCompensationOnJobPostings": False}
+    mock_board(with_jobs(board, [item, hidden]))
+    found = {job.source_job_id: job.salary async for job in source.search(SPEC, frozenset())}
+    assert found[item["id"]] == salary
+    assert found["hidden"] is None  # the company does not show pay

@@ -136,19 +136,18 @@ Design: [docs/HLD.md](docs/HLD.md)
   crawl: `source.first_crawl_run_id`; new_role within 7 days); team_growth (>= 20% AND >= 3 people over the size
   stored 30+ days ago: `company_size` history, migration 0013). Idempotent on (company, kind, dedupe key). Location
   parser: US cities/states, Cologne, A Coruña, Montevideo, China, spaced "&"
-- [ ] Brick 27: YC job listings adapter, `adapters/yc_jobs.py` (salary, experience, visa fields)
-  - Source: `ycombinator.com/companies/<slug>/jobs` (public; robots.txt allows it). ONE live fetch of one company
-    with open roles; check embedded JSON (Inertia `data-page`) vs HTML; trimmed fixture; stop on a login wall or 403
+- [x] Brick 27: YC job listings adapter, `adapters/yc_jobs.py` (salary, experience, visa fields)
+  - Source: `ycombinator.com/companies/<slug>/jobs` (public; robots.txt allows it), embedded Inertia JSON; one live
+    fetch of Revion's list page and one of its Founding Engineer job page (description there); trimmed fixtures
   - JobSource, platform `yc`, tenant = YC slug, full_listing; job id = YC's numeric id; URL = the YC job page, never
     the Work at a Startup apply link (login)
-  - RawJob gains optional salary_min/max/currency and role_type (visa_text exists since Brick 25: fill it; the visa
-    label reads it after India); carried on NormalizedJob
-  - Salary columns here: `job.salary_min`, `salary_max`, `salary_currency` (new migration), filled from YC salary,
-    and from Ashby compensation tiers / Lever salaryRange; on a duplicate the fill-empty-fields rule applies
-  - Duplicates (`pipeline/dedupe.py`): same company + canonical title + country, DIFFERENT sources only. The
-    company's own board record wins; fill only its empty fields (salary, visa text, yoe) from YC. No richness
-    score. A job already known wins over a new duplicate. Same-source and no-country jobs are never merged
-  - Tests on the fixture, including a company with zero jobs (derived from the same page)
+  - Salary columns (migration 0014): `job.salary_min`, `salary_max`, `salary_currency` from YC, Ashby compensation
+    tiers and Lever salaryRange; `job.visa_text`; `job.merged_into_id`
+  - Duplicates (`pipeline/dedupe.merge_yc_duplicates`): same company + canonical title + country, YC vs board only;
+    the board record wins and gets its empty fields filled; never new or re-sent because of a merge
+  - Hiring startups only, 120 pages + 20 job pages a run in 240 s, beside the crawl; 404 x3 stops a page until
+    is_hiring changes; a block stops the host for the run, digest warning after 3 blocked runs in a row
+  - Digest lines show pay text, else the structured salary; dry run `python -m jobagent.jobs.yc_jobs --dry-run`
 - [ ] Brick 28: take-your-shot scorer: 3–5 per run, max 2 per niche, 60-day cool-off (suggestion score, HLD §6)
   - Startup companies are tracked and scored even with zero openings
 - [ ] Brick 29: digest sections: Hot signals, Take your shot, Unreviewed companies with confirm hints

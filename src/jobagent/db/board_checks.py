@@ -16,6 +16,8 @@ from jobagent.core.models import Platform, Tier
 from jobagent.db.models import BoardCheck, Company, Source
 from jobagent.db.repo import CONFIRMED, REGISTRY
 
+YC_PLATFORM = "yc"  # core.Platform.YC: the YC jobs page source, never a board
+
 FOUND = "found"
 NOT_FOUND = "not_found"
 MISMATCH = "mismatch"
@@ -52,7 +54,10 @@ def candidates(
     works before migration 0011: no retry state (every startup without a source), no regions, no
     hiring flag."""
     # A stale board does not count: the company goes back to detection once its retry_after is due.
-    has_source = exists().where(Source.company_id == Company.id, Source.status != SOURCE_STALE)
+    # Nor does its YC jobs page (platform "yc", Brick 27): that is not a board of its own.
+    has_source = exists().where(
+        Source.company_id == Company.id, Source.status != SOURCE_STALE, Source.platform != YC_PLATFORM
+    )
     columns = [Company.id, Company.slug, Company.name, Company.website, Company.yc_batch]
     filters = [
         Company.tier == Tier.T1_STARTUP.value,

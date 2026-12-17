@@ -115,7 +115,11 @@ def _job_signals(session: Session, now: datetime, report: SignalReport) -> None:
         )
         .join(Source, Source.id == Job.source_id)
         .join(Company, Company.id == Job.company_id)
-        .where(Company.tier == Tier.T1_STARTUP.value, Company.review_status == CONFIRMED)
+        .where(
+            Company.tier == Tier.T1_STARTUP.value,
+            Company.review_status == CONFIRMED,
+            Job.merged_into_id.is_(None),  # a YC row merged into a board job is that job, not another
+        )
     ).all()
     engineering = [r for r in rows if is_engineering(r.title)]
     earliest: dict[int, Any] = {}

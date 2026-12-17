@@ -25,11 +25,12 @@ from jobagent.adapters.common import (
     joined_locations,
     pay_text,
     schema_hash,
+    yearly_salary,
     years_fields,
 )
 from jobagent.core.contracts import QueryLedger
 from jobagent.core.http import BlockedError, FetchError, PoliteClient
-from jobagent.core.models import Company, HealthReport, JobDetail, RawJob, SearchSpec, SourceConfig
+from jobagent.core.models import Company, HealthReport, JobDetail, RawJob, Salary, SearchSpec, SourceConfig
 
 BASE_URL = "https://api.ashbyhq.com/posting-api/job-board"
 PARAMS = {"includeCompensation": "true"}
@@ -112,6 +113,7 @@ class AshbySource:
                 **_years(item),
                 "workplace_type": _workplace(item),
                 "pay_text": _pay(item),
+                "salary": _salary(item),
                 "secondary_locations": joined_locations(
                     s.get("location") for s in item.get("secondaryLocations") or [] if isinstance(s, dict)
                 ),
@@ -134,6 +136,25 @@ def _pay(item: dict[str, Any]) -> str | None:
     return pay_text(
         compensation.get("compensationTierSummary") or compensation.get("scrapeableCompensationSalarySummary")
     )
+
+
+def _salary(item: dict[str, Any]) -> Salary | None:
+    """The yearly salary from the compensation tiers, when the company shows pay. Several tiers (e.g.
+    by location) in one currency give their overall range; mixed currencies or none give None."""
+    compensation = item.get("compensation") or {}
+    if item.get("shouldDisplayCompensationOnJobPostings") is False or not isinstance(compensation, dict):
+        return None
+    found = [
+        salary
+        for tier in compensation.get("compensationTiers") or []
+        if isinstance(tier, dict)
+        for c in tier.get("components") or []
+        if isinstance(c, dict) and c.get("compensationType") == "Salary" and c.get("interval") == "1 YEAR"
+        if (salary := yearly_salary(c.get("minValue"), c.get("maxValue"), c.get("currencyCode")))
+    ]
+    if not found or len({s.currency for s in found}) != 1:
+        return None
+    return Salary(min=min(s.min for s in found), max=max(s.max for s in found), currency=found[0].currency)
 
 
 def _years(item: dict[str, Any]) -> dict[str, Any]:

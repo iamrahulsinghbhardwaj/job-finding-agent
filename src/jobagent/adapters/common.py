@@ -6,9 +6,10 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from pydantic import ValidationError
 from selectolax.lexbor import LexborHTMLParser
 
-from jobagent.core.models import PAY_TEXT_MAX, SECONDARY_LOCATIONS_MAX
+from jobagent.core.models import PAY_TEXT_MAX, SECONDARY_LOCATIONS_MAX, Salary
 
 # Block-level boundaries become line breaks; inline tags (<b>, <a>, <span>) stay within a line.
 
@@ -60,6 +61,19 @@ def pay_text(value: Any) -> str | None:
         return None
     text = " ".join(value.replace("\xa0", " ").split())
     return text[:PAY_TEXT_MAX] or None
+
+
+def yearly_salary(low: Any, high: Any, currency: Any) -> Salary | None:
+    """A structured yearly Salary from a board's numbers, or None when any part is missing or bad."""
+    numbers = (low, high)
+    if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in numbers):
+        return None
+    if not isinstance(currency, str):
+        return None
+    try:
+        return Salary(min=round(low), max=round(high), currency=currency.strip().upper())
+    except ValidationError:
+        return None
 
 
 def joined_locations(values: Iterable[Any]) -> str:
