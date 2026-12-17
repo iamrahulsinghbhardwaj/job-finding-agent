@@ -128,6 +128,7 @@ class Job(Base):
     __table_args__ = (
         UniqueConstraint("company_id", "source_job_id"),
         Index("ix_job_source_id_status", "source_id", "status"),
+        Index("ix_job_merged_into_id", "merged_into_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -143,6 +144,13 @@ class Job(Base):
     min_yoe: Mapped[int | None]
     max_yoe: Mapped[int | None]  # only for an explicit range ("2-12+ years")
     visa_label: Mapped[str | None] = mapped_column(String(50))
+    visa_text: Mapped[str | None] = mapped_column(String(200))  # the listing's own visa field (YC)
+    # Yearly range as the listing states it (YC, Ashby, Lever); display only; all three or none
+    salary_min: Mapped[int | None]
+    salary_max: Mapped[int | None]
+    salary_currency: Mapped[str | None] = mapped_column(String(3))
+    # A YC job duplicating a board job (pipeline/dedupe.merge_yc_duplicates): the board job is kept
+    merged_into_id: Mapped[int | None] = mapped_column(ForeignKey("job.id", ondelete="SET NULL"))
     # As the board gives them; display only (identity, country, filters and dedupe use location_raw)
     workplace_type: Mapped[str | None] = mapped_column(String(10))  # remote / hybrid / onsite
     pay_text: Mapped[str | None] = mapped_column(String(200))

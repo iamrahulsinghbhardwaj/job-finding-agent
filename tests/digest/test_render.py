@@ -208,3 +208,35 @@ def test_tier_1_lines_have_no_visa_label() -> None:
     html, text = render_digest(fixed_digest()), render_text(fixed_digest())
     assert "Visa:" not in html
     assert "Visa:" not in text
+
+
+# --- pay and warnings (Brick 27) -------------------------------------------------------------------
+
+
+def test_pay_text_first_then_the_structured_salary() -> None:
+    dash, bullet, pound = chr(0x2013), chr(0x2022), chr(0xA3)
+    board_pay = f"$150K {dash} $275K {bullet} Offers Equity"
+    rows = [
+        row(1, 91, pay_text=board_pay, salary=(150_000, 275_000, "USD")),
+        row(2, 90, salary=(90_000, 150_000, "GBP")),
+        row(3, 89, posted_at=datetime(2026, 11, 26, tzinfo=UTC)),
+    ]
+    digest = build_digest(rows, TODAY)
+    assert digest is not None
+    pay = {line.job_ids[0]: line.pay for line in digest.sections[0].lines}
+    salary = f"{pound}90K{dash}{pound}150K"
+    assert pay == {1: board_pay, 2: salary, 3: None}
+    html, text = render_digest(digest), render_text(digest)
+    assert f"&middot; {salary} &middot;" in html
+    assert f"| 3+ yrs | {salary} | " in text
+    assert "| 3+ yrs | 1 day ago" in text  # no pay: nothing in between
+
+
+def test_warning_above_the_sections() -> None:
+    warning = "YC job pages: ycombinator.com has blocked the last 3 runs (403). Check the site."
+    digest = build_digest([row(1, 91)], TODAY, warnings=(warning,))
+    assert digest is not None
+    html, text = render_digest(digest), render_text(digest)
+    assert html.index(warning) < html.index("Tier 1")
+    assert f"Warning: {warning}" in text.splitlines()[3]
+    assert "Warning" not in render_text(fixed_digest())  # none by default

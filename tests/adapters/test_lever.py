@@ -11,7 +11,7 @@ from jobagent.adapters.common import extract_min_yoe
 from jobagent.adapters.lever import LeverSource, _description_text
 from jobagent.core.contracts import JobSource
 from jobagent.core.http import BlockedError, PoliteClient
-from jobagent.core.models import Company, SearchSpec
+from jobagent.core.models import Company, Salary, SearchSpec
 from tests.adapters.conftest import load_fixture
 
 LIST_URL = "https://api.lever.co/v0/postings/palantir"
@@ -247,3 +247,24 @@ async def test_workplace_and_pay(
     mock_board([item])
     jobs = [job async for job in source.search(SPEC, frozenset())]
     assert (jobs[0].workplace_type, jobs[0].pay_text) == (workplace, pay)
+
+
+@pytest.mark.parametrize(
+    ("salary_range", "salary"),
+    [
+        (
+            {"currency": "USD", "interval": "per-year-salary", "min": 120000, "max": 160000},
+            Salary(min=120_000, max=160_000, currency="USD"),
+        ),
+        ({"currency": "EUR", "interval": "per-month-salary", "min": 5000, "max": 5000}, None),  # not yearly
+        ({"currency": "USD", "interval": "per-year-salary", "min": "lots", "max": 1}, None),
+        ({"interval": "per-year-salary", "min": 1, "max": 2}, None),  # no currency
+    ],
+)
+@respx.mock
+async def test_structured_salary(
+    source: LeverSource, board: list[dict[str, Any]], salary_range: dict[str, Any], salary: Salary | None
+) -> None:
+    mock_board([copy.deepcopy(board[0]) | {"salaryRange": salary_range}])
+    jobs = [job async for job in source.search(SPEC, frozenset())]
+    assert jobs[0].salary == salary

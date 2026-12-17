@@ -51,7 +51,9 @@ from jobagent.core.registry import (
 )
 from jobagent.core.settings import Settings
 from jobagent.core.tokens import TokenizerError, ensure_encoding_file, load_tokenizer
+from jobagent.db import repo
 from jobagent.db import startup_boards as board_store
+from jobagent.db import yc_jobs as yc_store
 from jobagent.db.session import make_engine
 from jobagent.digest.gmail import GmailMailer, Mailer, missing_gmail_settings
 from jobagent.digest.render import write_digest
@@ -59,8 +61,10 @@ from jobagent.digest.select import Digest, select_digest
 from jobagent.digest.send import deliver, reconcile
 from jobagent.ingest.yc_directory import ingest_if_due
 from jobagent.pipeline import startup_boards as startup_boards_
+from jobagent.pipeline import yc_jobs as yc_jobs_
 from jobagent.pipeline.board_detect import run_detection
 from jobagent.pipeline.crawl import CrawlResult, SourceOutcome, StartupCrawl, crawl
+from jobagent.pipeline.dedupe import DedupeKey, merge_yc_duplicates, stored_key
 from jobagent.pipeline.filter import FilterReport, filter_jobs
 from jobagent.pipeline.normalize import NormalizeStats
 from jobagent.pipeline.profile import CvError, OverridesError, ProfileError, ProfileSync, ensure_profile
@@ -261,6 +265,7 @@ class RunOutput:
     board_note: str | None = None  # the board-detection step (counts only)
     startup_note: str | None = None  # the startup-board crawl (counts only)
     startup_slugs: frozenset[str] = frozenset()  # companies crawled through startup boards
+    yc_jobs_note: str | None = None  # the YC job pages step and the duplicate merge (counts only)
     signal_note: str | None = None  # signals found from stored data (counts only)
 
 
@@ -359,6 +364,104 @@ def _startup_crawl(session: Session, step: StartupStep | None) -> tuple[StartupC
     return StartupCrawl(boards, report, now=now_utc(), retry_days=step.retry_days), None
 
 
+@dataclass(frozen=True)
+class YcJobsStep:
+    """The YC job pages step in a full run, or why it is skipped."""
+
+    registry_slugs: frozenset[str]
+    skip: str | None = None
+    limit: int = yc_jobs_.MAX_PAGES_PER_RUN
+
+
+def yc_jobs_step(companies: list[Company], *, dry_run: bool, partial: bool) -> YcJobsStep:
+    slugs = frozenset(c.slug for c in companies)
+    if dry_run:
+        return YcJobsStep(slugs, skip="yc jobs: skipped (dry run; see python -m jobagent.jobs.yc_jobs)")
+    if partial:
+        return YcJobsStep(slugs, skip="yc jobs: skipped (--company run)")
+    return YcJobsStep(slugs)
+
+
+@dataclass(frozen=True)
+class YcJobsPlan:
+    """The YC pages to fetch this run (capped, in rotation order) and what the fetch needs to know."""
+
+    targets: list[yc_store.YcTarget]
+    known: dict[int, frozenset[str]]  # company id -> its stored YC job ids
+    board_keys: dict[int, frozenset[DedupeKey]]  # company id -> its board jobs' dedupe keys
+    report: yc_jobs_.YcReport
+    now: datetime
+
+
+def _yc_jobs_plan(session: Session, step: YcJobsStep | None) -> tuple[YcJobsPlan | None, str | None]:
+    """Select and prepare (source rows) before the crawl. A failure is a note, never the run's."""
+    if step is None:
+        return None, None
+    if step.skip:
+        return None, step.skip
+    try:
+        now = now_utc()
+        found, bad = yc_store.targets(session, step.registry_slugs)
+        chosen = yc_store.ensure_sources(session, yc_jobs_.order(found, now)[: max(step.limit, 0)])
+        known = {t.company_id: repo.known_job_ids(session, t.source_id) for t in chosen if t.source_id}
+        keys: dict[int, set[DedupeKey]] = {}
+        for company_id, slug, title, country in yc_store.board_jobs(session, [t.company_id for t in chosen]):
+            key = stored_key(slug, title, country)
+            if key is not None:
+                keys.setdefault(company_id, set()).add(key)
+        session.commit()
+    except Exception as exc:  # e.g. the database before migration 0014: the crawl still runs
+        session.rollback()
+        return None, f"yc jobs: failed: {type(exc).__name__}"
+    report = yc_jobs_.YcReport(total=len(found), bad_slugs=bad)
+    board_keys = {k: frozenset(v) for k, v in keys.items()}
+    return YcJobsPlan(chosen, known, board_keys, report, now), None
+
+
+async def _yc_jobs_fetch(
+    plan: YcJobsPlan | None, spec: SearchSpec, http: PoliteClient
+) -> yc_jobs_.YcFetch | None:
+    if plan is None:
+        return None
+    return await yc_jobs_.fetch(plan.targets, spec, http, known=plan.known, board_keys=plan.board_keys)
+
+
+def _yc_jobs_store(
+    session: Session,
+    result: CrawlResult,
+    plan: YcJobsPlan | None,
+    fetched: yc_jobs_.YcFetch | None,
+    note: str | None,
+) -> tuple[CrawlResult, list[Company], str | None]:
+    """Store the YC pages (after every board), then merge YC duplicates of board jobs (every run).
+    Returns the crawl result with YC jobs added and merged ones taken out, the YC companies (for the
+    filter and ranking) and the step's note. A failure is a note, never the run's failure."""
+    companies: list[Company] = []
+    new = set(result.new_job_ids)
+    jobs = list(result.jobs)
+    try:
+        if plan is not None and fetched is not None:
+            stored = yc_jobs_.store_all(session, result.run_id, fetched, plan.now, plan.report)
+            new |= stored.new_job_ids
+            jobs += stored.jobs
+            companies = [t.company for t in plan.targets]
+            note = plan.report.summary()
+        merge = merge_yc_duplicates(session, result.run_id)
+        session.commit()
+    except Exception as exc:  # the crawl's own jobs are stored and committed already
+        session.rollback()
+        return result, companies, f"yc jobs: failed: {type(exc).__name__}"
+    if plan is not None:
+        plan.report.merged = merge.merged
+        note = plan.report.summary()
+    jobs = [c for c in jobs if (c.job.source, c.job.source_job_id) not in merge.merged_keys]
+    jobs = [
+        replace(c, is_new=False) if (c.job.source, c.job.source_job_id) in merge.not_new_keys else c
+        for c in jobs
+    ]
+    return replace(result, new_job_ids=frozenset(new - merge.not_new), jobs=jobs), companies, note
+
+
 def startup_companies(startups: StartupCrawl | None) -> list[Company]:
     """One Company per startup crawled (a company with two boards appears once)."""
     return list({b.company.slug: b.company for b in (startups.boards if startups else ())}.values())
@@ -390,14 +493,24 @@ async def _run(
     yc: YcStep | None = None,
     boards: BoardStep | None = None,
     startup: StartupStep | None = None,
+    yc_jobs: YcJobsStep | None = None,
 ) -> RunOutput:
     async with PoliteClient() as http:  # open for the whole run: ranking may call get_details
         yc_note = await _yc_step(session, http, yc)
         board_note = await _board_step(session, http, boards)
         startups, startup_note = _startup_crawl(session, startup)
-        result = await crawl(session, companies, specs, http=http, startups=startups)
+        yc_plan, yc_jobs_note = _yc_jobs_plan(session, yc_jobs)
+        startup_spec = specs.get(Tier.T1_STARTUP) or SearchSpec(keywords=[], countries=[])
+        result, yc_fetched = await asyncio.gather(  # another host: the YC pages load while boards do
+            crawl(session, companies, specs, http=http, startups=startups),
+            _yc_jobs_fetch(yc_plan, startup_spec, http),
+        )
+        result, yc_companies, yc_jobs_note = _yc_jobs_store(
+            session, result, yc_plan, yc_fetched, yc_jobs_note
+        )
         signal_note = signals_step(session)
         extra = startup_companies(startups)
+        extra += [c for c in yc_companies if c.slug not in {k.slug for k in extra}]
         companies = companies + [c for c in extra if c.slug not in {k.slug for k in companies}]
         survivors, report, passed_new = filter_run(result, companies)
         output = RunOutput(
@@ -409,6 +522,7 @@ async def _run(
             board_note=board_note,
             startup_note=result.startup.summary() if result.startup else startup_note,
             startup_slugs=frozenset(c.slug for c in extra),
+            yc_jobs_note=yc_jobs_note,
             signal_note=signal_note,
         )
         missing = [name.upper() for name in RANK_SETTINGS if getattr(settings, name) is None]
@@ -517,7 +631,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             yc = yc_step(yc_config, all_companies, dry_run=args.dry_run, partial=partial)
             boards = board_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
             startup = startup_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
-            output = asyncio.run(_run(session, companies, specs, settings, yc, boards, startup))
+            yc_jobs = yc_jobs_step(all_companies, dry_run=args.dry_run, partial=partial)
+            output = asyncio.run(_run(session, companies, specs, settings, yc, boards, startup, yc_jobs))
             if output.profile is not None:
                 digest_lines, digest_code = digest_step(
                     session,
@@ -528,7 +643,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
     finally:
         engine.dispose()
-    for note in (output.yc_note, output.board_note, output.startup_note):
+    for note in (output.yc_note, output.board_note, output.startup_note, output.yc_jobs_note):
         if note:
             print(note)
     print(format_summary(output.crawl, output.signal_note))

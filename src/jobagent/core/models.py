@@ -17,10 +17,28 @@ PAY_TEXT_MAX = 200
 VisaLabel = Literal["Sponsors visa", "No sponsorship", "Remote OK", "India-based", "Unknown"]
 VISA_TEXT_MAX = 200
 SECONDARY_LOCATIONS_MAX = 1000
+SALARY_MAX = 100_000_000  # yearly, in the currency's units
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
+
+
+class Salary(BaseModel):
+    """A yearly salary range as the listing states it (YC, Ashby compensation, Lever salaryRange).
+    Display only: never identity, a filter or dedupe. min <= max; currency is ISO 4217 (upper case)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    min: int = Field(ge=0, le=SALARY_MAX)
+    max: int = Field(ge=0, le=SALARY_MAX)
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if self.min > self.max:
+            raise ValueError("salary min above max")
+        return self
 
 
 class Tier(StrEnum):
@@ -41,6 +59,7 @@ class Platform(StrEnum):
     AMAZON = "amazon"
     CUSTOM = "custom"
     EMAIL_ALERT = "email_alert"  # a company's job-alert emails in the bot inbox; tenant = sender address
+    YC = "yc"  # a YC company's public jobs page (ycombinator.com/companies/<slug>/jobs); tenant = YC slug
 
 
 class SourceStatus(StrEnum):
@@ -138,6 +157,7 @@ class RawJob(_Model):
     secondary_locations: str = Field(default="", max_length=SECONDARY_LOCATIONS_MAX)
     # The listing's own visa field (YC listings, Brick 27); None for boards, which have none.
     visa_text: str | None = Field(default=None, max_length=VISA_TEXT_MAX)
+    salary: Salary | None = None  # structured yearly range (YC, Ashby, Lever); display only
 
 
 class JobDetail(_Model):
@@ -191,6 +211,7 @@ class NormalizedJob(_Model):
     pay_text: str | None = Field(default=None, max_length=PAY_TEXT_MAX)  # see RawJob; display only
     secondary_locations: str = Field(default="", max_length=SECONDARY_LOCATIONS_MAX)  # see RawJob
     visa_text: str | None = Field(default=None, max_length=VISA_TEXT_MAX)  # see RawJob
+    salary: Salary | None = None  # see RawJob; display only
     visa_label: VisaLabel = "Unknown"  # pipeline/visa.py; display only
 
 

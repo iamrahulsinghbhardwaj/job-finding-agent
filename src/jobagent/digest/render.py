@@ -49,6 +49,9 @@ def place_text(line: DigestLine) -> str:
 def render_text(digest: Digest) -> str:
     """The plain-text part of the email: the same lines, no reasons for compact rows."""
     out = [digest.subject, f"Job digest, {digest.today:%a %d %b %Y}", ""]
+    out += [f"Warning: {warning}" for warning in digest.warnings]
+    if digest.warnings:
+        out.append("")
     for section in digest.sections:
         out += [f"{section.name} ({section.count})", "=" * len(section.name)]
         for line in section.full:
@@ -56,7 +59,8 @@ def render_text(digest: Digest) -> str:
             star = "* " if line.star else ""
             out += [
                 f"{line.score} {line.fit}{tags}  {star}{line.company} - {line.title}",
-                f"    {place_text(line)} | {line.yoe} | {days_text(line.days_posted)}",
+                f"    {place_text(line)} | {line.yoe}{f' | {line.pay}' if line.pay else ''}"
+                f" | {days_text(line.days_posted)}",
                 f"    {line.reason}",
                 f"    {line.url}",
                 "",

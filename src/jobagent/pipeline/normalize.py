@@ -114,6 +114,7 @@ def normalize(raw: RawJob, *, source: str) -> NormalizedJob:
         pay_text=raw.pay_text,
         secondary_locations=raw.secondary_locations,
         visa_text=raw.visa_text,
+        salary=raw.salary,
         visa_label=visa_label(
             countries=location.countries,
             remote=location.remote,

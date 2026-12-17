@@ -17,10 +17,17 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from jobagent.adapters.common import extract_yoe, html_to_text, pay_text, schema_hash, years_fields
+from jobagent.adapters.common import (
+    extract_yoe,
+    html_to_text,
+    pay_text,
+    schema_hash,
+    yearly_salary,
+    years_fields,
+)
 from jobagent.core.contracts import QueryLedger
 from jobagent.core.http import BlockedError, FetchError, PoliteClient
-from jobagent.core.models import Company, HealthReport, JobDetail, RawJob, SearchSpec, SourceConfig
+from jobagent.core.models import Company, HealthReport, JobDetail, RawJob, Salary, SearchSpec, SourceConfig
 
 BASE_URL = "https://api.lever.co/v0/postings"
 PARAMS = {"mode": "json"}
@@ -97,6 +104,7 @@ class LeverSource:
                 if item.get("workplaceType") in _WORKPLACE
                 else None,
                 "pay_text": _pay(item.get("salaryRange")),
+                "salary": _salary(item.get("salaryRange")),
             }
         )
 
@@ -113,6 +121,13 @@ def _pay(salary: Any) -> str | None:
     return pay_text(
         " ".join(p for p in (currency, amount, _INTERVALS.get(salary.get("interval") or "", "")) if p)
     )
+
+
+def _salary(salary: Any) -> Salary | None:
+    """The structured range, for yearly salaries only (an hourly wage is not comparable)."""
+    if not isinstance(salary, dict) or salary.get("interval") != "per-year-salary":
+        return None
+    return yearly_salary(salary.get("min"), salary.get("max"), salary.get("currency"))
 
 
 def _from_epoch_ms(value: Any) -> datetime | None:
