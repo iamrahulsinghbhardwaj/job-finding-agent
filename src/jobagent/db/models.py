@@ -294,19 +294,21 @@ class CompanySize(Base):
 
 class Outreach(Base):
     """One cold-outreach thread per company. The system only ever creates drafts; "sent" means I
-    sent it myself. At most one open (not closed) row per company, enforced by a partial unique
-    index. drafted_at / followed_up_at record when each draft was made (the daily draft cap)."""
+    sent it myself. At most one open (not closed or expired) row per company, enforced by a partial
+    unique index. drafted_at / followed_up_at record when each draft was made (the daily draft cap).
+    score_json: a suggestion's score parts, fit, why_you and angle (pipeline/suggest; never logged)."""
 
     __tablename__ = "outreach"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('suggested', 'drafted', 'sent', 'followed_up', 'replied', 'closed')", name="status"
+            "status IN ('suggested', 'drafted', 'sent', 'followed_up', 'replied', 'closed', 'expired')",
+            name="status",
         ),
         Index(
             "uq_outreach_open_company",
             "company_id",
             unique=True,
-            postgresql_where=text("status <> 'closed'"),
+            postgresql_where=text("status NOT IN ('closed', 'expired')"),
         ),
     )
 
@@ -320,6 +322,25 @@ class Outreach(Base):
     last_action_at: Mapped[datetime]
     cool_off_until: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    score_json: Mapped[Json | None]
+
+
+class CompanyFit(Base):
+    """The suggester's LLM fit for a company (pipeline/suggest), reused for 30 days unless the
+    company gets a new signal (a signal id above signal_watermark) or the effective profile changes.
+    why_you and angle are private text: never logged."""
+
+    __tablename__ = "company_fit"
+    __table_args__ = (CheckConstraint("fit BETWEEN 0 AND 100", name="fit"),)
+
+    company_id: Mapped[int] = mapped_column(ForeignKey("company.id", ondelete="CASCADE"), primary_key=True)
+    effective_profile_hash: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str] = mapped_column(String(100))
+    fit: Mapped[int]
+    why_you: Mapped[str] = mapped_column(Text)
+    angle: Mapped[str] = mapped_column(Text)
+    signal_watermark: Mapped[int] = mapped_column(server_default=text("0"))
+    scored_at: Mapped[datetime]
 
 
 class Command(Base):

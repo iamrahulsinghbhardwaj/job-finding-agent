@@ -148,8 +148,15 @@ Design: [docs/HLD.md](docs/HLD.md)
   - Hiring startups only, 120 pages + 20 job pages a run in 240 s, beside the crawl; 404 x3 stops a page until
     is_hiring changes; a block stops the host for the run, digest warning after 3 blocked runs in a row
   - Digest lines show pay text, else the structured salary; dry run `python -m jobagent.jobs.yc_jobs --dry-run`
-- [ ] Brick 28: take-your-shot scorer: 3–5 per run, max 2 per niche, 60-day cool-off (suggestion score, HLD §6)
+- [x] Brick 28: take-your-shot scorer: 5 a day, max 2 per niche, cool-offs (suggestion score, HLD §6)
   - Startup companies are tracked and scored even with zero openings
+  - Candidates: confirmed T1_STARTUP, 3–150 people or unknown (under 3 only when hiring or with an
+    active engineering job), no open outreach, not cooling off
+  - Rule pre-score (signal, stage, openness, roles) -> top 30 -> one LLM call each (fit, why_you, angle),
+    cached 30 days in `company_fit` unless a new signal or profile change; `SUGGEST_TOKEN_BUDGET` per day
+  - Final score: weighted fit + rule parts (`suggestion_weights` in the overrides file); first run of the day
+    computes, the second reuses; 14 days untouched -> `expired` + 30-day cool-off (migration 0015)
+  - `python -m jobagent.jobs.suggest --show` / `--estimate`
 - [ ] Brick 29: digest sections: Hot signals, Take your shot, Unreviewed companies with confirm hints
 - [ ] Brick 30: reply-command parser: `draft N`, `skip N reason`, `snooze N`, `confirm N tier`
 - [ ] Brick 31: research agent: brief + Gmail draft (10-step limit, public contacts only, never sends)

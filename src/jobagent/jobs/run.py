@@ -9,9 +9,12 @@ Crawl (fetch, normalize, store, count new jobs), the rule filter over every job 
 (counts per company, top rejection reasons), then the LLM ranker over filter survivors that have
 no LLM ranking for the current effective profile. Ranking needs OPENAI_API_KEY, RANK_MODEL,
 PROFILE_MODEL and CV_BLOB_SAS_URL; without them it is skipped. Locally it prints the top jobs;
-under CI (Actions logs are public) only counts. Then the digest (digest/select, digest/render) is
-written to out/digest.html and, unless --dry-run, sent once through Gmail (digest/send: record,
-send, mark; an interrupted send is reconciled first). No new jobs -> no email.
+under CI (Actions logs are public) only counts. After ranking, the take-your-shot suggester
+(pipeline/suggest: computed on the day's first run, IST, reused on the second; its own token budget,
+SUGGEST_TOKEN_BUDGET; a failure is a summary line, never a stopped run). Then the digest
+(digest/select, digest/render) is written to out/digest.html and, unless --dry-run, sent once
+through Gmail (digest/send: record, send, mark; an interrupted send is reconciled first).
+No new jobs -> no email.
 """
 
 import argparse
@@ -50,7 +53,7 @@ from jobagent.core.registry import (
     load_yc_directory,
 )
 from jobagent.core.settings import Settings
-from jobagent.core.tokens import TokenizerError, ensure_encoding_file, load_tokenizer
+from jobagent.core.tokens import Tokenizer, TokenizerError, ensure_encoding_file, load_tokenizer
 from jobagent.db import repo
 from jobagent.db import startup_boards as board_store
 from jobagent.db import yc_jobs as yc_store
@@ -70,6 +73,8 @@ from jobagent.pipeline.normalize import NormalizeStats
 from jobagent.pipeline.profile import CvError, OverridesError, ProfileError, ProfileSync, ensure_profile
 from jobagent.pipeline.rank import DEFAULT_TOKEN_BUDGET, RankRun, rank_survivors
 from jobagent.pipeline.signals import detect as detect_signals
+from jobagent.pipeline.suggest import DEFAULT_TOKEN_BUDGET as SUGGEST_TOKEN_BUDGET
+from jobagent.pipeline.suggest import suggest_today
 
 COLUMNS = ("company", "sources", "fetched", "new", "errors", "unknown_loc")
 FILTER_COLUMNS = ("company", "jobs", "passed", "passed_new")
@@ -267,6 +272,7 @@ class RunOutput:
     startup_slugs: frozenset[str] = frozenset()  # companies crawled through startup boards
     yc_jobs_note: str | None = None  # the YC job pages step and the duplicate merge (counts only)
     signal_note: str | None = None  # signals found from stored data (counts only)
+    suggest_note: str | None = None  # take-your-shot suggestions (counts only)
 
 
 @dataclass(frozen=True)
@@ -543,6 +549,7 @@ async def _run(
                 ledger=ledger,
             )
             session.commit()
+            tokenizer = load_tokenizer()
             ranked = await rank_survivors(
                 session,
                 survivors,
@@ -551,19 +558,63 @@ async def _run(
                 client=client,
                 profile=profile,
                 model=settings.require("rank_model"),
-                tokenizer=load_tokenizer(),
+                tokenizer=tokenizer,
                 token_budget=settings.rank_token_budget or DEFAULT_TOKEN_BUDGET,
                 ledger=ledger,
                 run_id=result.run_id,
                 options=RANK_OPTIONS,
             )
             session.commit()
+            suggest_note = await suggest_step(
+                session,
+                client=client,
+                profile=profile,
+                settings=settings,
+                tokenizer=tokenizer,
+                run_id=result.run_id,
+                rank_ledger=ledger,
+            )
         except RANK_ERRORS as exc:
             session.rollback()
             return _with(output, ledger=ledger, rank_note=f"ranking failed: {exc}")
         finally:
             await client.close()
-        return _with(output, rank=ranked, ledger=ledger, profile=profile)
+        return _with(output, rank=ranked, ledger=ledger, profile=profile, suggest_note=suggest_note)
+
+
+async def suggest_step(
+    session: Session,
+    *,
+    client: AsyncOpenAI,
+    profile: ProfileSync,
+    settings: Settings,
+    tokenizer: Tokenizer,
+    run_id: int,
+    rank_ledger: LlmLedger,
+) -> str:
+    """Take-your-shot suggestions (pipeline/suggest), committed on their own; their LLM cost is added
+    to the run's. Any failure is reported as "suggest: failed (<ErrorType>)" and never stops the
+    digest; the type only, never the message (it can quote values)."""
+    ledger = LlmLedger()
+    try:
+        run = await suggest_today(
+            session,
+            client=client,
+            profile=profile,
+            model=settings.require("rank_model"),
+            tokenizer=tokenizer,
+            token_budget=settings.suggest_token_budget or SUGGEST_TOKEN_BUDGET,
+            ledger=ledger,
+            now=now_utc(),
+            options=RANK_OPTIONS,
+        )
+        if ledger.calls:
+            repo.set_run_cost(session, run_id, rank_ledger.cost_usd + ledger.cost_usd)
+        session.commit()
+    except Exception as exc:  # a suggester bug must not cost the digest
+        session.rollback()
+        return f"suggest: failed ({type(exc).__name__})"
+    return run.report.summary()
 
 
 def signals_step(session: Session) -> str:
@@ -652,6 +703,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(format_rank(output.rank, output.ledger))
         if not in_ci():
             print(format_top(output.rank))
+    if output.suggest_note:
+        print(output.suggest_note)
     if digest_lines:
         print("\n" + "\n".join(digest_lines))
     code = digest_code

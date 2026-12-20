@@ -226,9 +226,18 @@ Agency is used only where the next step cannot be known in advance; everything e
 | --- | --- | --- | --- | --- | --- |
 | Source discovery and self-heal | New company added, or a health check fails (job count drops to 0, 403, schema change) | Return a working feed config, or say why it is impossible | `web_search`, `fetch_url`, `detect_ats`, `try_ats_endpoint`, `render_page`, `capture_network_requests`, `validate_feed` | A source config saved to the registry; future runs use the cheap adapter | 15 steps, read-only, no logins; config goes live only after `validate_feed` passes |
 | Startup research and outreach | I reply "draft N", or a High-fit startup has a fresh signal | Give me what I need to act today | `fetch_job_page`, `web_search`, `read_company_pages`, `draft_email` | A short brief + a Gmail draft | 10 steps; public contact routes only; never sends; one follow-up after 7 days |
-| Take-your-shot suggester | Every run | Pick 3–5 startups worth a cold email today | Registry queries, signal store, preference weights | A ranked list with reason, angle and contact | Max 2 per niche; 60-day cool-off after skip or contact |
+| Take-your-shot suggester | First run of the day (IST); the second run reuses its picks | Pick up to 5 startups worth a cold email today | Registry queries, signal store, preference weights | A ranked list with why_you and angle (contact: research agent) | Max 2 per niche; 60-day cool-off after skip or contact; 30 days after an unanswered suggestion expires |
 
 **Suggestion score** = problem-space fit (high) + fresh signal in last ~30 days (high) + stage fit, seed to Series B with 10–150 people (medium) + remote or India openness (medium), adjusted by learned preference weights.
+
+**Suggester (Brick 28)** (`pipeline/suggest.py`; `python -m jobagent.jobs.suggest --show` lists today's, `--estimate` prices the LLM step):
+
+1. Expire: a suggestion with no command for 14 days becomes `expired`, with a 30-day cool-off.
+2. Once a day: if the suggester created rows since midnight IST (any status now, e.g. already drafted), the run reuses them and creates none.
+3. Candidates: confirmed Tier 1 Startups of 3–150 people (unknown size allowed, scored lower), with no open outreach row and not cooling off; zero openings is fine. Under 3 people only when YC says hiring or they have an active engineering job.
+4. Rule pre-score, no LLM, each part 0–1: fresh signal (1.0 today down to 0.5 at 30 days), stage (70% size: under 10 0.8, 10–14 0.7, 15–80 1.0, 81–150 0.7, unknown 0.4; 30% batch age), openness (a job I can apply to 1.0, else a YC India or remote region 0.6) and open roles that passed my filter (1: 0.7, 2+: 1.0). Weights 0.35 / 0.20 / 0.25 / 0.20; the top 30 go to the LLM.
+5. LLM: one Structured Outputs call per company (fit 0–100, why_you, angle), laid out like the ranker (rubric + profile first, the company last inside `<company>` tags, untrusted). Per-day token budget (`SUGGEST_TOKEN_BUDGET`, default 100k). Cached per company in `company_fit` for 30 days, unless the company gets a new signal or the profile changes.
+6. Final score = weighted mean of fit and the rule parts (defaults fit 0.5, signal 0.2, stage / openness / roles 0.1 each; `suggestion_weights` in the overrides file wins and is not part of the profile hash). Tie-break: score, fit, newest signal, company id. Top 5, at most 2 per niche, stored as `suggested` outreach rows with their parts (`score_json`). A company the LLM could not score is not suggested that day.
 
 **Signals (Brick 26)** come only from data already collected, for confirmed Tier 1 Startups, found in every run (`pipeline/signals.py`; `python -m jobagent.jobs.signals --show` lists the last 14 days):
 
@@ -295,7 +304,8 @@ The tables live in one Postgres database; the company row is the hub everything 
 | Ranking | job_id, model, score, fit, reason, ranked_at | One row per job per profile version |
 | Signal | id, company_id, kind (new_batch / first_eng_post / team_growth / new_role / funding / launch), occurred_at, detail, url, dedupe_key | Drives Hot signals and suggestions. Unique on (company_id, kind, dedupe_key): batch / job id / "to:<size reached>" / url |
 | Company size | id, company_id, team_size, observed_at | A row when a size is first seen and each time it changes (YC run); team_growth reads the size stored 30+ days ago |
-| Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed), gmail_draft_id, brief_json, drafted_at, followed_up_at, last_action_at, cool_off_until | One open row per company (partial unique index); drafts only; the daily cap counts first drafts and follow-ups |
+| Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed / expired), gmail_draft_id, brief_json, score_json, drafted_at, followed_up_at, last_action_at, cool_off_until, created_at | One open row per company (partial unique index); drafts only; the daily cap counts first drafts and follow-ups |
+| Company fit | company_id, effective_profile_hash, model, fit, why_you, angle, signal_watermark, scored_at | The suggester's LLM fit, reused for 30 days unless a newer signal or another profile |
 | Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error | Reply commands; unique per Gmail message, so applied once |
 | Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its job or company; unique per (run_id, number) |
 | Run | id, started_at, finished_at, per_source_counts (JSON), emailed_job_ids, cost_usd | Idempotency + observability |

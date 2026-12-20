@@ -11,7 +11,12 @@ from jobagent.core.settings import Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
-NOT_SECRET = {"RANK_MODEL", "PROFILE_MODEL", "RANK_TOKEN_BUDGET"}  # repo variables, not secrets
+NOT_SECRET = {
+    "RANK_MODEL",
+    "PROFILE_MODEL",
+    "RANK_TOKEN_BUDGET",
+    "SUGGEST_TOKEN_BUDGET",
+}  # repo variables, not secrets
 TIMER_ONLY = {"HEALTHCHECK_URL"}  # passed only on Logic App (trigger=timer) runs
 
 

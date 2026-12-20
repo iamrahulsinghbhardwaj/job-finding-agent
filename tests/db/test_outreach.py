@@ -158,3 +158,71 @@ def test_naive_datetimes_raise(session: Session) -> None:
         outreach.drafts_since(session, NAIVE)
     with pytest.raises(NaiveDatetimeError):
         outreach.cooling_off(session, NAIVE)
+
+
+# --- expiry (Brick 28) ---------------------------------------------------------------------------
+
+
+def test_expire_stale_expires_untouched_suggestions_only(session: Session) -> None:
+    old = outreach.suggest(session, startup(session, "old"), now=NOW)
+    young = outreach.suggest(session, startup(session, "young"), now=NOW + timedelta(days=1))
+    drafted = walk(session, startup(session, "drafted"), DRAFTED)
+    later = NOW + timedelta(days=14)
+
+    assert outreach.expire_stale(session, now=later) == [old.id]
+    assert (old.status, old.cool_off_until) == (outreach.EXPIRED, later + timedelta(days=30))
+    assert young.status == SUGGESTED
+    row = session.get(outreach.Outreach, drafted)
+    assert row is not None
+    assert row.status == DRAFTED
+
+
+def test_an_expired_row_is_not_open_and_cannot_move(session: Session) -> None:
+    company = startup(session)
+    row = outreach.suggest(session, company, now=NOW)
+    outreach.expire_stale(session, now=NOW + timedelta(days=20))
+    assert outreach.open_outreach(session, company) is None
+    assert company not in outreach.open_company_ids(session)
+    with pytest.raises(OutreachError, match="not allowed"):
+        outreach.advance(session, row.id, DRAFTED, now=NOW + timedelta(days=21))
+    with pytest.raises(OutreachError, match="already expired"):
+        outreach.close(session, row.id, now=NOW + timedelta(days=21))
+    with pytest.raises(OutreachError, match="use expire_stale"):
+        outreach.advance(session, row.id, outreach.EXPIRED, now=NOW)
+
+
+def test_after_the_cool_off_an_expired_company_can_be_suggested_again(session: Session) -> None:
+    company = startup(session)
+    outreach.suggest(session, company, now=NOW)
+    outreach.expire_stale(session, now=NOW + timedelta(days=14))
+    with pytest.raises(OutreachError, match="cool-off"):
+        outreach.suggest(session, company, now=NOW + timedelta(days=43))
+    again = outreach.suggest(session, company, now=NOW + timedelta(days=45))  # the index allows it
+    assert again.status == SUGGESTED
+
+
+def test_suggester_rows_since_key_on_score_and_creation_time_not_status(session: Session) -> None:
+    score = {"final": 70.0}
+    early = outreach.suggest(session, startup(session, "early"), now=NOW - timedelta(hours=2), score=score)
+    today = outreach.suggest(session, startup(session, "today"), now=NOW, score=score)
+    acted = outreach.suggest(session, startup(session, "acted"), now=NOW, score=score)
+    outreach.advance(session, acted.id, DRAFTED, now=NOW + timedelta(minutes=5))  # drafted the same day
+    manual = walk(session, startup(session, "manual"), DRAFTED)  # no score: not made by the suggester
+    found = [r.id for r in outreach.suggester_rows_since(session, NOW - timedelta(hours=1))]
+    assert found == [today.id, acted.id]
+    assert early.id not in found
+    assert manual not in found
+
+
+def test_suggest_stores_the_score(session: Session) -> None:
+    row = outreach.suggest(session, startup(session), now=NOW, score={"final": 71.5})
+    assert row.score_json == {"final": 71.5}
+    assert row.created_at == NOW
+
+
+def test_no_score_is_sql_null_not_json_null(session: Session) -> None:
+    row = outreach.suggest(session, startup(session), now=NOW)
+    stored = session.execute(
+        text("SELECT score_json IS NULL FROM outreach WHERE id = :id"), {"id": row.id}
+    ).scalar_one()
+    assert stored is True
