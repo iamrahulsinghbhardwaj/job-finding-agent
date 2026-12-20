@@ -53,6 +53,7 @@ jobs:
       RANK_MODEL: ${{ vars.RANK_MODEL }}
       PROFILE_MODEL: ${{ vars.PROFILE_MODEL }}
       RANK_TOKEN_BUDGET: ${{ vars.RANK_TOKEN_BUDGET }}
+      SUGGEST_TOKEN_BUDGET: ${{ vars.SUGGEST_TOKEN_BUDGET }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

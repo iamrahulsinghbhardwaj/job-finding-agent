@@ -280,6 +280,23 @@ async def test_editing_overrides_needs_no_llm_call(session: Session, http: Polit
 
 
 @respx.mock
+async def test_suggestion_weights_reach_the_sync_but_not_the_hash(
+    session: Session, http: PoliteClient
+) -> None:
+    serve_cv(CV_V1)
+    fake = FakeOpenAI(completion(profile()))
+    serve_overrides(b"target_titles: [SDE II]\n")
+    plain = await sync(session, http, fake, overrides_url=OVERRIDES_URL)
+    serve_overrides(b"target_titles: [SDE II]\nsuggestion_weights: {fit: 0.8, roles: 0}\n")
+    weighted = await sync(session, http, fake, overrides_url=OVERRIDES_URL)
+    assert plain.suggestion_weights is None
+    assert weighted.suggestion_weights is not None
+    assert (weighted.suggestion_weights.fit, weighted.suggestion_weights.roles) == (0.8, 0)
+    assert weighted.effective_hash == plain.effective_hash  # no re-ranking for a weights edit
+    assert weighted.overridden == ("target_titles",)
+
+
+@respx.mock
 async def test_get_profile_applies_given_overrides(session: Session, http: PoliteClient) -> None:
     serve_cv(CV_V1)
     await sync(session, http, FakeOpenAI(completion(profile())))

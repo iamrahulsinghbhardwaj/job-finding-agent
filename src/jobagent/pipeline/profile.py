@@ -37,6 +37,7 @@ from jobagent.pipeline.profile_schema import (
     CandidateProfile,
     ExtractedProfile,
     ProfileOverrides,
+    SuggestionWeights,
     effective_profile_hash,
     overridden_text,
     resolve,
@@ -90,6 +91,7 @@ class ProfileSync:
     profile: CandidateProfile
     overridden: tuple[str, ...]
     effective_hash: str  # effective_profile_hash(version, overrides): stored on every Ranking row
+    suggestion_weights: SuggestionWeights | None = None  # from the overrides file (pipeline/suggest)
 
 
 async def load_cv_text(http: PoliteClient, url: str) -> str:
@@ -190,7 +192,8 @@ async def ensure_profile(
     profile, overridden = resolve(extracted, overrides, today or _today())
     log.info("profile overrides: %s", overridden_text(overridden))  # field names only
     effective_hash = effective_profile_hash(version, overrides)
-    return ProfileSync(version, rebuilt, call, profile, overridden, effective_hash)
+    weights = overrides.suggestion_weights if overrides else None
+    return ProfileSync(version, rebuilt, call, profile, overridden, effective_hash, weights)
 
 
 def get_profile(

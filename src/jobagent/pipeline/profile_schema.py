@@ -65,12 +65,32 @@ class ExtractedProfile(BaseModel):
     )
 
 
+class SuggestionWeights(BaseModel):
+    """Weights of the suggestion score's parts (pipeline/suggest). Any weight left out keeps its
+    default from pipeline/suggest.DEFAULT_WEIGHTS; the score divides by their sum."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fit: float | None = Field(default=None, ge=0, le=100)
+    signal: float | None = Field(default=None, ge=0, le=100)
+    stage: float | None = Field(default=None, ge=0, le=100)
+    openness: float | None = Field(default=None, ge=0, le=100)
+    roles: float | None = Field(default=None, ge=0, le=100)
+
+
+NOT_PROFILE_FIELDS = frozenset({"suggestion_weights"})  # overrides fields that are not profile fields
+
+
 class ProfileOverrides(BaseModel):
     """Your private overrides file (YAML), merged on top of the extracted profile; override wins.
 
     target_titles: [SDE II, Senior Backend Engineer]   # required
     years_experience: 4                                 # optional
     primary_stack: [Python, Go]                         # optional
+    suggestion_weights: {fit: 0.6, signal: 0.2}         # optional; the suggester only
+
+    suggestion_weights is not part of the profile: it neither changes the profile nor the effective
+    profile hash, so editing it never re-ranks jobs.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -78,6 +98,11 @@ class ProfileOverrides(BaseModel):
     target_titles: list[str] = Field(min_length=1)
     years_experience: float | None = Field(default=None, ge=0, le=50)
     primary_stack: list[str] | None = Field(default=None, min_length=1)
+    suggestion_weights: SuggestionWeights | None = None
+
+    def profile_fields(self) -> dict[str, object]:
+        """The fields that override the profile (set ones only)."""
+        return self.model_dump(exclude_none=True, exclude=set(NOT_PROFILE_FIELDS))
 
 
 class CandidateProfile(BaseModel):
@@ -128,7 +153,7 @@ def resolve(
     values["years_experience"] = years_of_experience(extracted.roles, today)
     overridden: list[str] = []
     if overrides is not None:
-        for name, value in overrides.model_dump(exclude_none=True).items():
+        for name, value in overrides.profile_fields().items():
             values[name] = value
             overridden.append(name)
     values["seniority"] = seniority_for(values["years_experience"])
@@ -164,9 +189,10 @@ def effective_profile_hash(profile_version: int, overrides: ProfileOverrides | N
     """sha256 of what the ranker actually used: the stored profile version + the overrides content.
 
     Stored on every Ranking row. The overrides are hashed as parsed values (key order, YAML layout
-    and comments do not matter); no overrides hashes as null, so it is stable.
+    and comments do not matter); no overrides hashes as null, so it is stable. suggestion_weights is
+    left out: it is not part of the profile, and changing it must not re-rank every job.
     """
-    content = None if overrides is None else overrides.model_dump(exclude_none=True)
+    content = None if overrides is None else overrides.profile_fields()
     material = json.dumps({"profile_version": profile_version, "overrides": content}, sort_keys=True)
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 

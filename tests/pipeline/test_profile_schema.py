@@ -11,6 +11,7 @@ from jobagent.pipeline.profile_schema import (
     ExtractedProfile,
     ProfileOverrides,
     Role,
+    SuggestionWeights,
     effective_profile_hash,
     resolve,
     seniority_for,
@@ -186,3 +187,29 @@ def test_same_overrides_content_same_hash() -> None:
     a = ProfileOverrides.model_validate({"target_titles": ["SDE II"], "years_experience": 4})
     b = ProfileOverrides.model_validate({"years_experience": 4.0, "target_titles": ["SDE II"]})
     assert effective_profile_hash(3, a) == effective_profile_hash(3, b)
+
+
+# --- suggestion_weights (Brick 28): read by the suggester, never part of the profile or its hash ---
+
+
+def test_suggestion_weights_do_not_change_the_hash_or_the_profile() -> None:
+    plain = ProfileOverrides(target_titles=["SDE II"])
+    weighted = ProfileOverrides(
+        target_titles=["SDE II"], suggestion_weights=SuggestionWeights(fit=0.7, roles=0)
+    )
+    assert effective_profile_hash(3, weighted) == effective_profile_hash(3, plain)
+    profile, overridden = resolve(extracted(role("2022-11", None)), weighted, TODAY)
+    assert profile == resolve(extracted(role("2022-11", None)), plain, TODAY)[0]
+    assert overridden == ("target_titles",)
+
+
+def test_suggestion_weights_parse_from_the_overrides_yaml_shape() -> None:
+    data = {"target_titles": ["SDE II"], "suggestion_weights": {"fit": 0.6, "signal": 0.3}}
+    weights = ProfileOverrides.model_validate(data).suggestion_weights
+    assert weights == SuggestionWeights(fit=0.6, signal=0.3)
+
+
+@pytest.mark.parametrize("weights", [{"fit": -1}, {"luck": 1}, {"fit": 101}])
+def test_invalid_suggestion_weights_rejected(weights: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ProfileOverrides.model_validate({"target_titles": ["SDE II"], "suggestion_weights": weights})
