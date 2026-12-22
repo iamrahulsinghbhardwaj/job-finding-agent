@@ -157,7 +157,16 @@ Design: [docs/HLD.md](docs/HLD.md)
   - Final score: weighted fit + rule parts (`suggestion_weights` in the overrides file); first run of the day
     computes, the second reuses; 14 days untouched -> `expired` + 30-day cool-off (migration 0015)
   - `python -m jobagent.jobs.suggest --show` / `--estimate`
+- [x] fix-suggest-scoring (before Brick 29): fit 0.65 / openness 0.15 / signal 0.10 / stage 0.05 / roles 0.05;
+  signals out of the fit prompt; every candidate scored once (`--score-all`), picks from all cached fits;
+  `prompt_hash` (migration 0016); clear "No sponsorship" companies excluded; "US citizen/visa only" is a clear
+  no only for US jobs (`python -m jobagent.jobs.visa --relabel`); `extra_domains` override; `SUGGEST_ENABLED`
+  (off); `--preview`, `--clear-unshown`; rubric: strong fit from the same domain OR the same kind of engineering
+  problem; `evals.suggest_generality` (3 invented profiles x 16 companies, `--rubric old|new|both`); open-roles rule
+  - Brick 29 sets `SUGGEST_ENABLED=true` once the digest shows suggestions
 - [ ] Brick 29: digest sections: Hot signals, Take your shot, Unreviewed companies with confirm hints
+  - Digest footer line (email only): "Matched against: <title> at <company> · <top 3 domains> · CV updated
+    <date>", plus "check your CV" when the CV is over 90 days old
 - [ ] Brick 30: reply-command parser: `draft N`, `skip N reason`, `snooze N`, `confirm N tier`
 - [ ] Brick 31: research agent: brief + Gmail draft (10-step limit, public contacts only, never sends)
 - [ ] Brick 32: cold-email drafts + outreach tracker: drafted → sent → followed_up → replied; 5 drafts/day cap
@@ -182,6 +191,8 @@ Design: [docs/HLD.md](docs/HLD.md)
 
 ## v2
 
+- [ ] Suggester rubric is too generous for ML/data CVs on backend-only roles (7/12 vs 10/12 before). Fix before
+  anyone with an ML CV uses the agent; likely needs a discipline check in code, not more wording.
 - [ ] 4-week Other check (starts once the Tier 1 list and Tier 1 Startups are live): count High India roles per week from Tier 1 + Tier 1 Startups. If the 4-week average is < 5/week, add the Other tier: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`) via job-alert emails (Brick 21 parser; Workday adapter only if several have no alerts), and an "Other — India" digest section (High only, at most 5, compact rows below Tier 1, twice a day). Otherwise, no Other tier
 - [ ] Learned preference weights from replies
 - [ ] Tracker sheet export (Company + Outreach)

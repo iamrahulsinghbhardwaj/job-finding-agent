@@ -185,7 +185,7 @@ def test_a_two_person_company_counts_only_when_hiring(session: Session) -> None:
     stale_only = startup(session, "staleonly", team_size=2)
     session.execute(update(Job).where(Job.id == open_job(session, stale_only)).values(status="stale"))
 
-    items = {i.company.id: i for i in suggest.candidate_items(session, HASH, NOW)}
+    items = {i.company.id: i for i in suggest.candidate_pool(session, NOW).items}
     assert with_role in items
     assert flagged in items
     assert neither not in items
@@ -202,12 +202,20 @@ def test_open_jobs_mark_ranked_ones_and_skip_merged_and_stale(session: Session) 
     stale = open_job(session, startup(session, "stale"))
     session.execute(update(Job).where(Job.id == stale).values(status="stale"))
 
-    jobs = store.open_jobs(session, [company, other], HASH)
+    jobs = store.open_jobs(session, [company, other])
     assert [j.ranked for j in jobs[company]] == [True]
     assert [j.ranked for j in jobs[other]] == [False]
-    assert store.open_jobs(session, [company], "x" * 64)[company][0].ranked is False
     assert ranked
-    assert stale not in {j for js in store.open_jobs(session, [stale], HASH).values() for j in js}
+    assert stale not in {j for js in store.open_jobs(session, [stale]).values() for j in js}
+
+
+def test_a_ranking_under_any_profile_marks_a_role(session: Session) -> None:
+    """A new profile hash (e.g. extra_domains added) must not hide roles until the next re-rank."""
+    company = startup(session, "acme")
+    open_job(session, company)  # ranked under HASH only
+    assert store.open_jobs(session, [company])[company][0].ranked is True
+    items = {i.company.id: i for i in suggest.candidate_pool(session, NOW).items}
+    assert items[company].role_titles == ("Backend Engineer",)
 
 
 # --- the daily step ------------------------------------------------------------------------------
@@ -321,7 +329,7 @@ async def test_budget_stop_means_fewer_picks_and_says_why(session: Session) -> N
     for i in range(3):
         startup(session, f"co{i}")
     tokenizer = WordTokenizer()
-    items = suggest.candidate_items(session, HASH, NOW)
+    items = suggest.candidate_pool(session, NOW).items
     one = suggest.prompt_tokens(tokenizer, suggest.build_messages(PROFILE, items[0]))
     fake = FitByName()
     run = await run_day(session, fake, budget=one + suggest.MAX_OUTPUT_TOKENS + 50)
@@ -344,7 +352,7 @@ async def test_fresh_signal_and_open_roles_raise_the_pre_score(session: Session)
     busy = startup(session, "busy")
     open_job(session, busy)
     add_signal(session, company_id=busy, kind="new_role", occurred_at=NOW - timedelta(days=1), job_id="j1")
-    items = {i.company.id: i for i in suggest.candidate_items(session, HASH, NOW)}
+    items = {i.company.id: i for i in suggest.candidate_pool(session, NOW).items}
     assert items[busy].pre_score > items[quiet].pre_score
     assert items[busy].role_titles == ("Backend Engineer",)
     run = await run_day(session, FitByName())

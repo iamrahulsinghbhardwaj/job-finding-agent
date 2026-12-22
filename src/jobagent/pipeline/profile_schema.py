@@ -84,10 +84,14 @@ NOT_PROFILE_FIELDS = frozenset({"suggestion_weights"})  # overrides fields that 
 class ProfileOverrides(BaseModel):
     """Your private overrides file (YAML), merged on top of the extracted profile; override wins.
 
-    target_titles: [SDE II, Senior Backend Engineer]   # required
-    years_experience: 4                                 # optional
-    primary_stack: [Python, Go]                         # optional
-    suggestion_weights: {fit: 0.6, signal: 0.2}         # optional; the suggester only
+        target_titles: [SDE II, Senior Backend Engineer]   # required
+        years_experience: 4                                 # optional
+        primary_stack: [Python, Go]                         # optional
+        extra_domains: [capital markets]                    # optional; ADDED to the CV's domains
+        suggestion_weights: {fit: 0.6, signal: 0.2}         # optional; the suggester only
+
+    extra_domains never replaces the extracted domains: they are kept, these are appended, duplicates
+    (case-insensitive) dropped. It is part of the profile, so it changes the effective profile hash.
 
     suggestion_weights is not part of the profile: it neither changes the profile nor the effective
     profile hash, so editing it never re-ranks jobs.
@@ -98,6 +102,7 @@ class ProfileOverrides(BaseModel):
     target_titles: list[str] = Field(min_length=1)
     years_experience: float | None = Field(default=None, ge=0, le=50)
     primary_stack: list[str] | None = Field(default=None, min_length=1)
+    extra_domains: list[str] | None = Field(default=None, min_length=1)
     suggestion_weights: SuggestionWeights | None = None
 
     def profile_fields(self) -> dict[str, object]:
@@ -154,10 +159,25 @@ def resolve(
     overridden: list[str] = []
     if overrides is not None:
         for name, value in overrides.profile_fields().items():
-            values[name] = value
+            if name == "extra_domains":
+                values["domains"] = merged_domains(values["domains"], overrides.extra_domains or [])
+            else:
+                values[name] = value
             overridden.append(name)
     values["seniority"] = seniority_for(values["years_experience"])
     return CandidateProfile.model_validate(values), tuple(overridden)
+
+
+def merged_domains(domains: Iterable[str], extra: Iterable[str]) -> list[str]:
+    """The CV's domains, then the extra ones, without duplicates (case and spacing ignored)."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for domain in [*domains, *extra]:
+        key = " ".join(domain.lower().split())
+        if key and key not in seen:
+            seen.add(key)
+            out.append(domain.strip())
+    return out
 
 
 def _span(role: Role, today: date) -> tuple[date, date] | None:

@@ -7,6 +7,7 @@ can be committed (or rolled back) as a unit.
 import hashlib
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, cast
 
@@ -618,3 +619,28 @@ def held_job_ids(session: Session) -> frozenset[int]:
     )
     yc_rows = session.scalars(select(Job.id).where(Job.merged_into_id.in_(held)))
     return held | frozenset(i for i in boards if i is not None) | frozenset(yc_rows)
+
+
+@dataclass(frozen=True)
+class VisaFields:
+    """What a stored job's visa label is computed from (pipeline/visa.stored_label)."""
+
+    job_id: int
+    country: str | None
+    location_raw: str
+    description: str | None
+    visa_text: str | None
+    visa_label: str | None
+
+
+def jobs_with_visa_text(session: Session) -> list[VisaFields]:
+    """Active jobs whose listing has its own visa field (YC), by id."""
+    stmt = (
+        select(Job.id, Job.country, Job.location_raw, Job.description_text, Job.visa_text, Job.visa_label)
+        .where(Job.status == ACTIVE, Job.visa_text.is_not(None))
+        .order_by(Job.id)
+    )
+    return [
+        VisaFields(r.id, r.country, r.location_raw, r.description_text, r.visa_text, r.visa_label)
+        for r in session.execute(stmt)
+    ]

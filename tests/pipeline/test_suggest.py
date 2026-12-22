@@ -90,6 +90,7 @@ def cached(cid: int = 1, fit: int = 70, **changes: object) -> CachedFit:
         "angle": "Ask about reconciliation.",
         "signal_watermark": 5,
         "scored_at": NOW - timedelta(days=1),
+        "prompt_hash": suggest.PROMPT_HASH,
     }
     values.update(changes)
     return CachedFit(**values)  # type: ignore[arg-type]
@@ -173,13 +174,13 @@ def test_pre_score_weights() -> None:
 # --- shortlist, niche cap, tie-break -------------------------------------------------------------
 
 
-def test_shortlist_keeps_the_top_thirty_by_pre_score_then_id() -> None:
+def test_priority_orders_every_candidate_by_pre_score_then_id_with_no_cap() -> None:
     items = [item(cid, RuleParts(0.5, 0.5, 0.5, 0.5)) for cid in range(40, 0, -1)]
     items.append(item(99, RuleParts(1, 1, 1, 1)))
-    short = suggest.shortlist(items)
-    assert len(short) == suggest.SHORTLIST == 30
-    assert short[0].company.id == 99
-    assert [i.company.id for i in short[1:4]] == [1, 2, 3]
+    order = suggest.by_priority(items)
+    assert len(order) == 41  # no top-30 cut: every candidate can get a fit
+    assert order[0].company.id == 99
+    assert [i.company.id for i in order[1:4]] == [1, 2, 3]
 
 
 def test_pick_takes_five_with_at_most_two_per_niche() -> None:
@@ -211,16 +212,34 @@ def test_tie_break_score_then_fit_then_newest_signal_then_id() -> None:
 # --- final score and weights ---------------------------------------------------------------------
 
 
+def test_default_weights() -> None:
+    assert dict(suggest.DEFAULT_WEIGHTS) == {
+        "fit": 0.65,
+        "openness": 0.15,
+        "signal": 0.10,
+        "stage": 0.05,
+        "roles": 0.05,
+    }
+    assert sum(suggest.DEFAULT_WEIGHTS.values()) == pytest.approx(1.0)
+
+
 def test_final_score_with_default_weights() -> None:
     weights = suggest.weights_from(None)
     assert suggest.final_score(80, RuleParts(1, 0.5, 1, 0), weights) == round(
-        100 * (0.5 * 0.8 + 0.2 * 1 + 0.1 * 0.5 + 0.1 * 1 + 0.1 * 0), 2
+        100 * (0.65 * 0.8 + 0.10 * 1 + 0.05 * 0.5 + 0.15 * 1 + 0.05 * 0), 2
     )
+
+
+def test_fit_now_outweighs_a_fresh_signal() -> None:
+    weights = suggest.weights_from(None)
+    strong_fit_no_signal = suggest.final_score(85, RuleParts(0, 1, 1, 1), weights)
+    weak_fit_fresh_signal = suggest.final_score(55, RuleParts(1, 1, 1, 1), weights)
+    assert strong_fit_no_signal > weak_fit_fresh_signal
 
 
 def test_weights_from_the_overrides_file_divide_by_their_sum() -> None:
     weights = suggest.weights_from(SuggestionWeights(fit=1, signal=0))
-    assert weights == {"fit": 1, "signal": 0, "stage": 0.1, "openness": 0.1, "roles": 0.1}
+    assert weights == {"fit": 1, "signal": 0, "stage": 0.05, "openness": 0.15, "roles": 0.05}
     assert suggest.final_score(100, RuleParts(0, 1, 1, 1), weights) == 100.0
 
 
@@ -243,6 +262,8 @@ def test_cache_is_reused_within_thirty_days_for_the_same_profile_and_signals() -
         (cached(scored_at=NOW - timedelta(days=30)), 5),  # 30 days old
         (cached(effective_profile_hash="x" * 64), 5),  # the profile changed
         (cached(), 6),  # a new signal
+        (cached(prompt_hash="0" * 16), 5),  # the rubric, layout or schema changed
+        (cached(prompt_hash=""), 5),  # made before migration 0016
         (None, 0),
     ],
 )
@@ -262,8 +283,10 @@ def test_messages_put_the_static_prefix_first_and_the_company_last() -> None:
     assert str(messages[1].get("content")).startswith("Candidate profile (JSON):")
     body = str(messages[2].get("content"))
     assert "One-liner: Ledgers for fintechs" in body
-    assert "- new_role on 2026-12-17: F26" in body
     assert "- Backend Engineer" in body
+    assert "signal" not in body.lower()  # timing is a rule part, never shown to the model
+    assert "F26" not in body.split("YC batch:")[0]
+    assert "new_role" not in body
 
 
 def test_injected_text_in_a_one_liner_stays_inside_the_company_block() -> None:
@@ -378,12 +401,98 @@ def test_report_reasons_for_fewer_than_five() -> None:
 
 
 def test_summary_is_counts_only() -> None:
-    report = SuggestReport(picks=4, candidates=520, fresh=4, shortlisted=30, cached=20, llm=9)
+    report = SuggestReport(
+        picks=4, candidates=520, excluded_no_sponsorship=113, fresh=4, cached=500, needed=20, llm=19
+    )
     report.fallback[BUDGET] = 1
     text = report.summary()
     assert text.startswith("suggest: 4 of 5 (budget: 1 not scored)")
-    assert "520 candidates, 4 with a fresh signal" in text
+    assert "520 candidates (113 excluded: no sponsorship), 4 with a fresh signal" in text
+    assert "500 cached fits, 20 needed a fit, 19 scored by LLM" in text
     assert (
         SuggestReport(reused=True, picks=5, expired=2).summary()
         == "suggest: 5 of 5 (reused today's); expired 2"
     )
+
+
+# --- rubric (fix-suggest-scoring) ------------------------------------------------------------------
+
+
+def test_the_rubric_leaves_timing_out_of_fit() -> None:
+    rubric = suggest.RUBRIC.lower()
+    assert "3. timing" not in rubric  # no longer a fit criterion
+    assert "signal" not in rubric
+    assert "never about timing, hiring news or how fast the company is growing" in " ".join(rubric.split())
+
+
+def test_the_rubric_does_not_pull_short_text_to_the_middle() -> None:
+    rubric = " ".join(suggest.RUBRIC.split())
+    assert "keep the fit moderate.\n" not in suggest.RUBRIC
+    assert "short text alone is no reason to keep a fit moderate" in rubric
+
+
+def test_a_strong_fit_comes_from_either_the_domain_or_the_kind_of_problem() -> None:
+    rubric = " ".join(suggest.RUBRIC.split()).lower()
+    assert "either of two routes; neither is required" in rubric
+    assert "same business domain" in rubric
+    assert "same kind of engineering problem in another industry" in rubric
+    for problem in ("real-time data pipelines", "third-party integrations", "high-volume apis"):
+        assert problem in rubric
+    assert "the industry alone is not the work" in rubric
+    assert "70 or more" not in rubric  # no "a domain match scores 70+" shortcut
+    assert "either route needs work the candidate does" in rubric
+    assert "no open role is in the candidate's discipline and primary_stack" not in rubric
+
+
+def test_open_roles_rules_no_roles_another_language_another_discipline() -> None:
+    rubric = " ".join(suggest.RUBRIC.split()).lower()
+    assert "no open roles listed: no penalty" in rubric
+    assert "small team" not in rubric  # no roles is never a penalty, whatever the size
+    assert "no role to point at" not in rubric
+    assert "another language or framework" in rubric
+    assert "is a small deduction, never weak by itself" in rubric
+    assert "when every open role is in another discipline" in rubric
+    assert "the fit is weak, below 50, whatever the product" in rubric
+    assert "a backend services role for an ml engineer" in rubric
+    assert "discipline means the work the person mainly does" in rubric
+    assert "a data-platform or event-pipeline role is the same discipline for a backend engineer" in rubric
+
+
+def test_the_calibration_examples_cover_both_routes_and_an_industry_only_match() -> None:
+    rubric = " ".join(suggest.RUBRIC.split()).lower()
+    assert "irrigation scheduling for vineyards" in rubric  # domain route
+    assert "refrigerated shipping containers" in rubric  # problem route, another industry
+    assert "3d-printed hearing aids" in rubric  # same industry, different work: weak
+    assert "hive health monitoring for beekeepers" in rubric  # related data, another discipline
+
+
+def test_no_rule_or_example_is_specific_to_one_cv_or_a_real_candidate() -> None:
+    rubric = suggest.RUBRIC.lower()
+    words = (
+        "wealth", "compliance", "back office", "b2b data", "saturn", "crustdata", "saxo",
+        "fintech", "payments", "ledger", "trading", "capital markets", "bank",
+    )  # fmt: skip
+    for word in words:
+        assert word not in rubric
+
+
+def test_changing_the_rubric_changes_the_prompt_hash(monkeypatch: pytest.MonkeyPatch) -> None:
+    before = suggest.prompt_hash()
+    assert before == suggest.PROMPT_HASH
+    assert len(before) == 16
+    monkeypatch.setattr(suggest, "RUBRIC", suggest.RUBRIC + " ")
+    assert suggest.prompt_hash() != before
+    monkeypatch.setattr(suggest, "PROMPT_LAYOUT", suggest.PROMPT_LAYOUT + 1)
+    assert suggest.prompt_hash() != before
+
+
+# --- openness exclusion ----------------------------------------------------------------------------
+
+
+def test_a_clear_no_needs_every_opening_to_say_no_sponsorship() -> None:
+    no = job(country="US", visa="No sponsorship", ranked=False)
+    assert suggest.clear_no([no, no], ())
+    assert not suggest.clear_no([], ())  # no openings: unknown, kept
+    assert not suggest.clear_no([no, job(country="US", visa="Unknown")], ())  # one unknown job: kept
+    assert not suggest.clear_no([no], ("India",))  # YC lists India: openness 0.6, kept
+    assert not suggest.clear_no([job(country="DE", visa="No sponsorship")], ())  # a Europe hub: open

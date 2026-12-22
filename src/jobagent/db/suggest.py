@@ -9,14 +9,14 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from jobagent.core.clock import aware
 from jobagent.core.models import Tier
 from jobagent.db import outreach, repo
-from jobagent.db.models import Company, CompanyFit, Job, Outreach, Ranking, Signal
+from jobagent.db.models import Company, CompanyFit, DigestItem, Job, Outreach, Ranking, Signal
 
 MIN_TEAM = 3
 MAX_TEAM = 150
@@ -52,7 +52,7 @@ class OpenJob:
     country: str | None
     location_raw: str
     visa_label: str | None
-    ranked: bool  # ranked for this effective profile: it passed my filter
+    ranked: bool  # has a ranking (any profile): it passed my filter when ranked
 
 
 @dataclass(frozen=True)
@@ -65,6 +65,7 @@ class CachedFit:
     angle: str
     signal_watermark: int
     scored_at: datetime
+    prompt_hash: str = ""
 
 
 def candidates(session: Session, *, now: datetime) -> list[CandidateCompany]:
@@ -131,17 +132,14 @@ def signal_watermarks(session: Session, company_ids: Iterable[int]) -> dict[int,
     return {r.company_id: int(r.top) for r in session.execute(stmt.group_by(Signal.company_id))}
 
 
-def open_jobs(
-    session: Session, company_ids: Iterable[int], effective_profile_hash: str
-) -> dict[int, list[OpenJob]]:
-    """Each company's active, unmerged jobs, oldest first, each marked ranked when it has a ranking
-    for this effective profile (the ranker only ranks filter survivors)."""
+def open_jobs(session: Session, company_ids: Iterable[int]) -> dict[int, list[OpenJob]]:
+    """Each company's active, unmerged jobs, oldest first, each marked ranked when it has any ranking
+    (the ranker only ranks filter survivors). Any profile's ranking counts, so a profile change (new
+    overrides) does not hide a company's roles until the next run has ranked them again."""
     ids = list(company_ids)
     if not ids:
         return {}
-    ranked = exists().where(
-        Ranking.job_id == Job.id, Ranking.effective_profile_hash == effective_profile_hash
-    )
+    ranked = exists().where(Ranking.job_id == Job.id)
     stmt = (
         select(
             Job.company_id, Job.title, Job.country, Job.location_raw, Job.visa_label, ranked.label("ranked")
@@ -170,6 +168,7 @@ def cached_fits(session: Session, company_ids: Iterable[int]) -> dict[int, Cache
             r.angle,
             r.signal_watermark,
             r.scored_at,
+            r.prompt_hash,
         )
         for r in rows
     }
@@ -187,6 +186,7 @@ def save_fits(session: Session, fits: Sequence[CachedFit]) -> None:
             "angle": fit.angle,
             "signal_watermark": fit.signal_watermark,
             "scored_at": aware(fit.scored_at, "scored_at"),
+            "prompt_hash": fit.prompt_hash,
         }
         stmt = insert(CompanyFit).values(**values)
         update = {k: stmt.excluded[k] for k in values if k != "company_id"}
@@ -225,3 +225,37 @@ def suggestions_since(session: Session, since: datetime) -> list[TodaySuggestion
         for r in session.execute(stmt)
     ]
     return sorted(rows, key=lambda s: (-float(str(s.score.get("final", 0))), s.outreach_id))
+
+
+def has_prompt_hash(session: Session) -> bool:
+    """Whether migration 0016 (company_fit.prompt_hash) is applied to this database."""
+    stmt = text(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() "
+        "AND table_name = 'company_fit' AND column_name = 'prompt_hash'"
+    )
+    return session.execute(stmt).first() is not None
+
+
+def unshown_suggestions(session: Session) -> list[int]:
+    """Ids of suggester rows still "suggested" that nothing ever touched (last action = creation)
+    and whose company was never in a digest: safe to remove."""
+    shown = select(DigestItem.ref_id).where(DigestItem.kind == "company")
+    stmt = (
+        select(Outreach.id)
+        .where(
+            outreach.from_suggester(),
+            Outreach.status == outreach.SUGGESTED,
+            Outreach.last_action_at == Outreach.created_at,
+            Outreach.company_id.not_in(shown),
+        )
+        .order_by(Outreach.id)
+    )
+    return list(session.scalars(stmt))
+
+
+def delete_outreach(session: Session, ids: Sequence[int]) -> int:
+    if not ids:
+        return 0
+    result = session.execute(delete(Outreach).where(Outreach.id.in_(list(ids))))
+    session.flush()
+    return int(getattr(result, "rowcount", 0) or 0)
