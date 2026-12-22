@@ -11,7 +11,8 @@ no LLM ranking for the current effective profile. Ranking needs OPENAI_API_KEY, 
 PROFILE_MODEL and CV_BLOB_SAS_URL; without them it is skipped. Locally it prints the top jobs;
 under CI (Actions logs are public) only counts. After ranking, the take-your-shot suggester
 (pipeline/suggest: computed on the day's first run, IST, reused on the second; its own token budget,
-SUGGEST_TOKEN_BUDGET; a failure is a summary line, never a stopped run). Then the digest
+SUGGEST_TOKEN_BUDGET; only when SUGGEST_ENABLED is true; a failure is a summary line, never a
+stopped run). Then the digest
 (digest/select, digest/render) is written to out/digest.html and, unless --dry-run, sent once
 through Gmail (digest/send: record, send, mark; an interrupted send is reconciled first).
 No new jobs -> no email.
@@ -83,6 +84,7 @@ TOP_JOBS = 10
 RANK_SETTINGS = ("openai_api_key", "rank_model", "profile_model", "cv_blob_sas_url")
 RANK_ERRORS = (CvError, OverridesError, ProfileError, FetchError, LlmError, TokenizerError)
 RANK_OPTIONS = {"reasoning_effort": "low"}
+SUGGEST_OFF = "suggest: disabled (SUGGEST_ENABLED is off)"
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -594,7 +596,10 @@ async def suggest_step(
 ) -> str:
     """Take-your-shot suggestions (pipeline/suggest), committed on their own; their LLM cost is added
     to the run's. Any failure is reported as "suggest: failed (<ErrorType>)" and never stops the
-    digest; the type only, never the message (it can quote values)."""
+    digest; the type only, never the message (it can quote values). Off (no rows, no calls) unless
+    SUGGEST_ENABLED is true."""
+    if not settings.suggest_enabled:
+        return SUGGEST_OFF
     ledger = LlmLedger()
     try:
         run = await suggest_today(

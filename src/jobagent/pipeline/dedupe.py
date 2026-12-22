@@ -16,7 +16,7 @@ from jobagent.core.models import NormalizedJob, Platform
 from jobagent.db.models import Company, Job, Source
 from jobagent.db.repo import ACTIVE, STALE
 from jobagent.pipeline.normalize import clean_title
-from jobagent.pipeline.visa import UNKNOWN, from_yc
+from jobagent.pipeline.visa import UNKNOWN, from_yc, stored_countries
 
 DedupeKey = tuple[str, str, str]
 
@@ -147,7 +147,7 @@ def _fill(board: Job, yc: Job) -> bool:
     if board.visa_text is None and yc.visa_text is not None:
         board.visa_text = yc.visa_text
         changed = True
-    label = from_yc(yc.visa_text)
+    label = from_yc(yc.visa_text, stored_countries(board.country, board.location_raw))
     if label is not None and board.visa_label in (None, UNKNOWN) and board.visa_label != label:
         board.visa_label = label
         changed = True

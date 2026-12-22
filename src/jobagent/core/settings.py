@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     rank_token_budget: int | None = None  # tokens per run for ranking; default in pipeline/rank.py
     profile_model: str | None = None
     suggest_token_budget: int | None = None  # tokens per day for suggestions; default in pipeline/suggest.py
+    suggest_enabled: bool | None = None  # scheduled runs make suggestions only when true (unset: off)
 
     # CV
     cv_blob_sas_url: SecretStr | None = None

@@ -327,8 +327,8 @@ class Outreach(Base):
 
 class CompanyFit(Base):
     """The suggester's LLM fit for a company (pipeline/suggest), reused for 30 days unless the
-    company gets a new signal (a signal id above signal_watermark) or the effective profile changes.
-    why_you and angle are private text: never logged."""
+    company gets a new signal (a signal id above signal_watermark), the effective profile changes or
+    the prompt changes (prompt_hash). why_you and angle are private text: never logged."""
 
     __tablename__ = "company_fit"
     __table_args__ = (CheckConstraint("fit BETWEEN 0 AND 100", name="fit"),)
@@ -341,6 +341,7 @@ class CompanyFit(Base):
     angle: Mapped[str] = mapped_column(Text)
     signal_watermark: Mapped[int] = mapped_column(server_default=text("0"))
     scored_at: Mapped[datetime]
+    prompt_hash: Mapped[str] = mapped_column(String(16), server_default=text("''"))  # pipeline/suggest
 
 
 class Command(Base):

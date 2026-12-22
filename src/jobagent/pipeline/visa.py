@@ -3,7 +3,9 @@
 First answer wins, in this order:
 1. India among the job's countries -> "India-based". A Bengaluru role saying "must be authorized to
    work in India" is India-based, not No sponsorship.
-2. The YC listing's visa field (filled by the YC adapter, Brick 27; empty until then).
+2. The YC listing's visa field (YC adapter, Brick 27). "US citizen/visa only" is No sponsorship
+   only for a US job (or one with no readable country); for a job only outside the US it says
+   nothing, so the description decides (else Unknown).
 3. Explicit phrases in the description, one sentence at a time:
    - "No sponsorship": a negated sponsorship ("we will not sponsor visas", "unable to sponsor",
      "no sponsorship", "sponsorship is not available", "without sponsorship"), or a work-authorization
@@ -24,6 +26,7 @@ import re
 from collections.abc import Iterable
 
 from jobagent.core.models import VisaLabel
+from jobagent.pipeline.locations import parse_location
 
 SPONSORS: VisaLabel = "Sponsors visa"
 NO_SPONSORSHIP: VisaLabel = "No sponsorship"
@@ -51,6 +54,7 @@ _AUTHORIZATION = re.compile(
     r"|\bwork\W+authori[sz]ation\W+(?:is\W+)?required"
     r"|\b(?:us|u\.s\.|usa|uk|eu)\W+work\W+authori[sz]ation"
 )
+_CITIZENS_ONLY = re.compile(r"\bcitizens?\b.*\bonly\b|\bonly\b.*\bcitizens?\b")
 _ANYWHERE = re.compile(r"\b(?:anywhere|worldwide|global(?:ly)?)\b", re.IGNORECASE)
 
 
@@ -63,9 +67,10 @@ def visa_label(
     yc_visa: str | None = None,
 ) -> VisaLabel:
     """The job's label (see the module docstring for the order)."""
-    if "IN" in set(countries):
+    places = set(countries)
+    if "IN" in places:
         return INDIA_BASED
-    for found in (from_yc(yc_visa), from_description(description)):
+    for found in (from_yc(yc_visa, places), from_description(description)):
         if found is not None:
             return found
     if remote and _ANYWHERE.search(location_raw):
@@ -73,18 +78,48 @@ def visa_label(
     return UNKNOWN
 
 
-def from_yc(value: str | None) -> VisaLabel | None:
-    """The YC listing's visa field. Its values are read for real by the YC adapter (Brick 27); until
-    then: a negation or a citizens-only requirement is No sponsorship, any other sponsor word is
-    Sponsors visa (the field is about visas, so no visa word is needed), anything else says nothing."""
+def stored_countries(country: str | None, location_raw: str) -> tuple[str, ...]:
+    """A stored job's countries: from its location text, else its single stored country."""
+    parsed = tuple(parse_location(location_raw).countries)
+    return parsed or ((country,) if country else ())
+
+
+def stored_label(
+    *, country: str | None, location_raw: str, description: str | None, yc_visa: str | None
+) -> VisaLabel:
+    """The label of a stored job, from its stored fields (the same rules as visa_label)."""
+    return visa_label(
+        countries=stored_countries(country, location_raw),
+        remote=parse_location(location_raw).remote,
+        location_raw=location_raw,
+        description=description or "",
+        yc_visa=yc_visa,
+    )
+
+
+def from_yc(value: str | None, countries: Iterable[str] = ()) -> VisaLabel | None:
+    """The YC listing's visa field: a negation is No sponsorship; any other sponsor word is Sponsors
+    visa (the field is about visas, so no visa word is needed); anything else says nothing.
+
+    A citizens-only value ("US citizen/visa only") is about US work authorization: No sponsorship
+    for a job in the US or with no readable country; None for a job only outside the US (the US rule
+    says nothing about working in London or Berlin, so the description decides, else Unknown)."""
     text = " ".join((value or "").lower().split())
     if not text:
         return None
-    if _NEGATION.search(text) or re.search(r"\bcitizens?\b.*\bonly\b|\bonly\b.*\bcitizens?\b", text):
+    if citizens_only(text):
+        places = set(countries)
+        return None if places and "US" not in places else NO_SPONSORSHIP
+    if _NEGATION.search(text):
         return NO_SPONSORSHIP
     if re.search(r"\bsponsor\w*", text):
         return SPONSORS
     return None
+
+
+def citizens_only(value: str | None) -> bool:
+    """A citizens-only visa field ("US citizen/visa only", "Only US citizens")."""
+    return bool(_CITIZENS_ONLY.search(" ".join((value or "").lower().split())))
 
 
 def from_description(text: str) -> VisaLabel | None:

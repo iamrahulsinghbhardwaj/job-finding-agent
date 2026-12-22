@@ -13,6 +13,7 @@ from jobagent.pipeline.profile_schema import (
     Role,
     SuggestionWeights,
     effective_profile_hash,
+    merged_domains,
     resolve,
     seniority_for,
     years_of_experience,
@@ -213,3 +214,42 @@ def test_suggestion_weights_parse_from_the_overrides_yaml_shape() -> None:
 def test_invalid_suggestion_weights_rejected(weights: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         ProfileOverrides.model_validate({"target_titles": ["SDE II"], "suggestion_weights": weights})
+
+
+# --- extra_domains (fix-suggest-scoring): added to the CV's domains, never replacing them ------------
+
+
+def test_extra_domains_keep_the_cvs_own_domains() -> None:
+    base = extracted(role("2022-11", None))
+    overrides = ProfileOverrides(
+        target_titles=["SDE II"], extra_domains=["Capital markets", "trade surveillance"]
+    )
+    profile, overridden = resolve(base, overrides, TODAY)
+    assert profile.domains[: len(base.domains)] == base.domains  # every CV domain kept, in order
+    assert profile.domains[len(base.domains) :] == ["Capital markets", "trade surveillance"]
+    assert overridden == ("target_titles", "extra_domains")
+
+
+def test_extra_domains_drop_duplicates_ignoring_case_and_spacing() -> None:
+    first = extracted(role("2022-11", None)).domains[0]
+    overrides = ProfileOverrides(
+        target_titles=["SDE II"], extra_domains=[f"  {first.upper()} ", "Risk", "risk"]
+    )
+    profile, _ = resolve(extracted(role("2022-11", None)), overrides, TODAY)
+    assert sum(d.lower() == first.lower() for d in profile.domains) == 1
+    assert [d for d in profile.domains if d.lower() == "risk"] == ["Risk"]
+
+
+def test_extra_domains_change_the_profile_hash() -> None:
+    plain = ProfileOverrides(target_titles=["SDE II"])
+    extra = ProfileOverrides(target_titles=["SDE II"], extra_domains=["capital markets"])
+    assert effective_profile_hash(3, extra) != effective_profile_hash(3, plain)
+
+
+def test_merged_domains_helper() -> None:
+    assert merged_domains(["a", "B"], ["b", " c ", ""]) == ["a", "B", "c"]
+
+
+def test_empty_extra_domains_rejected() -> None:
+    with pytest.raises(ValidationError):
+        ProfileOverrides(target_titles=["SDE II"], extra_domains=[])

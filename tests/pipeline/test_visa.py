@@ -11,8 +11,11 @@ from jobagent.pipeline.visa import (
     REMOTE_OK,
     SPONSORS,
     UNKNOWN,
+    citizens_only,
     from_description,
     from_yc,
+    stored_countries,
+    stored_label,
     visa_label,
 )
 from tests.adapters.conftest import load_fixture
@@ -162,3 +165,56 @@ def test_yc_field(value: str | None, expected: str | None) -> None:
 
 def test_labels() -> None:
     assert LABELS == ("Sponsors visa", "No sponsorship", "Remote OK", "India-based", "Unknown")
+
+
+# --- "US citizen/visa only" is about the US only (fix-suggest-scoring) ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("countries", "expected"),
+    [
+        ((), NO_SPONSORSHIP),  # no readable country: still a clear no
+        (("US",), NO_SPONSORSHIP),
+        (("US", "GB"), NO_SPONSORSHIP),  # a US location among others
+        (("GB",), None),  # only outside the US: the US rule says nothing
+        (("DE", "SE"), None),
+    ],
+)
+def test_citizens_only_is_a_clear_no_only_for_us_jobs(
+    countries: tuple[str, ...], expected: str | None
+) -> None:
+    assert from_yc("US citizen/visa only", countries) == expected
+    assert from_yc("Only US citizens", countries) == expected
+
+
+def test_citizens_only_on_a_london_job_is_unknown_in_the_label() -> None:
+    assert label("London, UK", yc_visa="US citizen/visa only") == UNKNOWN
+    assert label("San Francisco, CA", yc_visa="US citizen/visa only") == NO_SPONSORSHIP
+    assert label("Remote", yc_visa="US citizen/visa only") == NO_SPONSORSHIP
+
+
+def test_citizens_only_on_a_london_job_lets_the_description_decide() -> None:
+    posting = "We offer full visa sponsorship."
+    assert label("London, UK", posting, yc_visa="US citizen/visa only") == SPONSORS
+    assert label("San Francisco, CA", posting, yc_visa="US citizen/visa only") == NO_SPONSORSHIP
+
+
+def test_citizens_only_helper() -> None:
+    assert citizens_only("US citizen/visa only")
+    assert citizens_only("Only US citizens")
+    assert not citizens_only("US citizenship/visa not required")
+    assert not citizens_only(None)
+
+
+def test_a_negation_stays_a_clear_no_anywhere() -> None:
+    assert from_yc("Will not sponsor", ("GB",)) == NO_SPONSORSHIP
+
+
+def test_stored_label_reads_countries_from_the_location_then_the_stored_country() -> None:
+    assert stored_countries("GB", "London, UK") == ("GB",)
+    assert stored_countries("GB", "somewhere vague") == ("GB",)
+    assert stored_countries(None, "somewhere vague") == ()
+    london = stored_label(
+        country="GB", location_raw="London, UK", description=None, yc_visa="US citizen/visa only"
+    )
+    assert london == UNKNOWN
