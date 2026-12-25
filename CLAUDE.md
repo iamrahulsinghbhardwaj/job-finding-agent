@@ -39,6 +39,7 @@ uv sync · uv run pytest · uv run ruff check --fix . · uv run ruff format . ·
   fixture. Tests never hit the network.
 - Never commit secrets. Settings come from env vars via pydantic-settings; .env is gitignored; .env.example lists
   names only.
+- Never name Key Vault secrets, vaults, resource groups or subscriptions in repo files.
 - HTTP: PoliteClient (core/http.py: per-domain rate limit, retries) for crawling public sites and plain downloads
   (the CV via its SAS URL, the tiktoken table). The SDKs for my own accounts' APIs (OpenAI, Gmail). No logins,
   no CAPTCHA solving, no proxies.
@@ -61,6 +62,7 @@ uv sync · uv run pytest · uv run ruff check --fix . · uv run ruff format . ·
   waits for my yes on the plan when the spec says `Gate: plan`.
 - For anything else: plan first; build only after I approve.
 - You stage; I commit, push, open the PR and merge. Show me the report and the commands.
+- No Co-Authored-By line in commit messages or commit commands.
 - Never print .env values; never ask me to paste secrets into chat.
 
 ## Agents
@@ -80,6 +82,8 @@ uv sync · uv run pytest · uv run ruff check --fix . · uv run ruff format . ·
 ## Tiers
 - Tiers in companies.yaml are set by me and always win; a company in companies.yaml is confirmed.
 - Companies found in the YC directory get T1_STARTUP by policy (confirmed).
+- Adding a company to companies.yaml: check Greenhouse, Lever and Ashby first, verify that the board really belongs
+  to that company, and ask me for the tier.
 - Any other new company gets a suggested tier only and stays review_status = unreviewed until I confirm it.
   Unreviewed companies appear ONLY in the digest's Unreviewed section, never among jobs or suggestions.
 
