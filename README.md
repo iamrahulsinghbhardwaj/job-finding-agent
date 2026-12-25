@@ -101,7 +101,7 @@ Two workflows in `.github/workflows/`:
 | Workflow | When | What |
 | --- | --- | --- |
 | `run.yml` | 06:47 and 17:47 IST via an Azure Logic App, or by hand | migrate the DB, then crawl, filter, rank and email the digest |
-| `ci.yml` | every push to `main` and every pull request | ruff, pyright, pytest (database tests skip) |
+| `ci.yml` | every push to `main` and every pull request | ruff, pyright, pytest with a Postgres 18 service container; fails if any database test is skipped |
 
 **Secrets** (*Settings → Secrets and variables → Actions → Secrets*):
 `DATABASE_URL`, `OPENAI_API_KEY`, `CV_BLOB_SAS_URL`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`,
@@ -198,6 +198,32 @@ Before then, regenerate it (or create a new one with the same settings) and add 
 version** of the same Key Vault secret. The Logic App reads the latest version, so nothing
 else changes. If it lapses, every timer call fails with 401: the Azure Monitor alert fires at once,
 and the health check after 26 h.
+
+## Tests
+
+`uv run pytest -q` runs the whole suite in about 15 seconds. The database tests need a local
+**Postgres 18** (the same major version as Neon); without `TEST_DATABASE_URL` they are skipped.
+Neon is no longer used for tests: production data stays on Neon, tests never touch it (they refuse
+to run when `TEST_DATABASE_URL` equals `DATABASE_URL`).
+
+Setup on macOS with Homebrew:
+
+```sh
+brew install postgresql@18
+# Only if an older Postgres already listens on 5432: give 18 its own port.
+echo "port = 5433" >> "$(brew --prefix)/var/postgresql@18/postgresql.conf"
+brew services start postgresql@18
+"$(brew --prefix postgresql@18)/bin/createdb" -p 5433 jobagent_test   # -p 5432 if you kept the default
+```
+
+Then add one line to `.env` (port 5432 if you kept the default):
+
+```sh
+TEST_DATABASE_URL=postgresql://localhost:5433/jobagent_test
+```
+
+Each test session migrates into its own schema and drops it at the end; each test is rolled back.
+CI does the same against a throwaway `postgres:18` service container, with no secrets.
 
 ## Ranking evals
 
