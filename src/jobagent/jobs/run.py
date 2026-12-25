@@ -15,7 +15,8 @@ SUGGEST_TOKEN_BUDGET; only when SUGGEST_ENABLED is true; a failure is a summary 
 stopped run). Then the digest
 (digest/select, digest/render) is written to out/digest.html and, unless --dry-run, sent once
 through Gmail (digest/send: record, send, mark; an interrupted send is reconciled first).
-No new jobs -> no email.
+Startups worth a cold email (digest/startups: Hot signals, and Take your shot while SUGGEST_ENABLED)
+are part of the digest. No new job and no such startup -> no email.
 """
 
 import argparse
@@ -26,7 +27,7 @@ from collections import Counter
 from collections.abc import Callable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -59,10 +60,12 @@ from jobagent.db import repo
 from jobagent.db import startup_boards as board_store
 from jobagent.db import yc_jobs as yc_store
 from jobagent.db.session import make_engine
+from jobagent.digest.footer import footer_text
 from jobagent.digest.gmail import GmailMailer, Mailer, missing_gmail_settings
 from jobagent.digest.render import write_digest
 from jobagent.digest.select import Digest, select_digest
 from jobagent.digest.send import deliver, reconcile
+from jobagent.digest.startups import StartupLines, startup_lines
 from jobagent.ingest.yc_directory import ingest_if_due
 from jobagent.pipeline import startup_boards as startup_boards_
 from jobagent.pipeline import yc_jobs as yc_jobs_
@@ -732,7 +735,60 @@ def final_ping(code: int, *, dry_run: bool, settings: Settings) -> bool | None:
 def format_digest_counts(digest: Digest) -> str:
     """Counts only: safe for public logs."""
     parts = ", ".join(f"{s.name}: {len(s.full)} full + {len(s.compact)} compact" for s in digest.sections)
-    return f"digest: {digest.count} lines ({len(digest.job_ids)} jobs); {parts}"
+    companies = f"{len(digest.hot)} hot signals, {len(digest.shots)} take your shot" if digest.items else ""
+    body = "; ".join(p for p in (parts, companies) if p)
+    return f"digest: {digest.count} lines ({len(digest.job_ids)} jobs); {body}"
+
+
+def write_and_count(digest: Digest) -> tuple[str, Path]:
+    """Write out/digest.html; the counts line with the email's size (Gmail cuts off about 102 KB)."""
+    path = write_digest(digest)
+    return f"{format_digest_counts(digest)}; {path.stat().st_size / 1024:.0f} KB", path
+
+
+STARTUPS_FAILED = "Hot signals and Take your shot could not be built in this run."
+
+
+def next_digest(
+    session: Session, profile: ProfileSync, settings: Settings, now: datetime
+) -> tuple[Digest | None, list[str]]:
+    """The digest to send now, and counts-only lines about its startups. A bug in the startup sections
+    must not cost the jobs: it is a line in the run summary and a warning in the email (a footer bug: the
+    line only)."""
+    lines: list[str] = []
+    warnings: tuple[str, ...] = ()
+    startups, footer = StartupLines(), None
+    jobs = select_digest(session, profile.effective_hash, now.date())  # the job sections alone
+    try:
+        startups = startup_lines(
+            session,
+            now=now,
+            effective_hash=profile.effective_hash,
+            suggest_enabled=bool(settings.suggest_enabled),
+            in_email=jobs.job_ids if jobs else frozenset(),
+        )
+    except Exception as exc:  # the type only: a message can quote values
+        session.rollback()
+        lines.append(f"startup sections: failed ({type(exc).__name__})")
+        warnings = (STARTUPS_FAILED,)
+    try:
+        footer = footer_text(profile.profile, profile.cv_updated, now.date())
+    except Exception as exc:
+        lines.append(f"digest footer: failed ({type(exc).__name__})")
+    summary = startups.summary()
+    if summary:
+        lines.append(summary)
+    digest = select_digest(
+        session,
+        profile.effective_hash,
+        now.date(),
+        warnings=warnings,
+        hot=startups.hot,
+        shots=startups.shots,
+        footer=footer,
+        commands=bool(settings.commands_enabled),
+    )
+    return digest, lines
 
 
 MailerFactory = Callable[[Settings], Mailer]
@@ -749,18 +805,19 @@ def digest_step(
 ) -> tuple[list[str], int]:
     """Build the digest, write out/digest.html, and (unless dry_run) send it exactly once.
     Returns lines to print (counts only) and an exit code (1 when a send failed or cannot run)."""
-    today = datetime.now(UTC).date()
+    now = now_utc()
     if dry_run:
-        digest = select_digest(session, profile.effective_hash, today)
+        digest, notes = next_digest(session, profile, settings, now)
         if digest is None:
-            return ["digest: no new jobs, no digest"], 0
-        return [f"{format_digest_counts(digest)} -> {write_digest(digest)} (dry run, not sent)"], 0
+            return [*notes, "digest: no new jobs, no digest"], 0
+        counts, path = write_and_count(digest)
+        return [*notes, f"{counts} -> {path} (dry run, not sent)"], 0
 
     missing = missing_gmail_settings(settings)
     if missing:
-        digest = select_digest(session, profile.effective_hash, today)
-        written = f" ({format_digest_counts(digest)} -> {write_digest(digest)})" if digest else ""
-        return [f"digest not sent: missing {', '.join(missing)}{written}"], 1
+        digest, notes = next_digest(session, profile, settings, now)
+        written = " ({} -> {})".format(*write_and_count(digest)) if digest else ""
+        return [f"digest not sent: missing {', '.join(missing)}{written}", *notes], 1
 
     mailer = mailer_factory(settings)
     lines: list[str] = []
@@ -774,13 +831,14 @@ def digest_step(
     if settled.errors:
         lines += [f"digest reconcile failed, jobs held back: {e}" for e in settled.errors]
         code = 1
-    digest = select_digest(session, profile.effective_hash, today)
+    digest, notes = next_digest(session, profile, settings, now)
+    lines += notes
     if digest is None:
         return [*lines, "digest: no new jobs, no email"], code
-    write_digest(digest)
+    counts, _ = write_and_count(digest)
     delivery = deliver(session, digest, run_id=run_id, to=settings.require("digest_to"), mailer=mailer)
     if delivery.status == "sent":
-        return [*lines, f"{format_digest_counts(digest)} -> sent (run {run_id})"], code
+        return [*lines, f"{counts} -> sent (run {run_id})"], code
     return [*lines, f"digest send failed (run {run_id}): {delivery.error}; next run retries"], 1
 
 

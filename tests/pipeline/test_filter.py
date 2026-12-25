@@ -7,7 +7,14 @@ from pydantic import HttpUrl
 from jobagent.core.models import Company, JobDetail, NormalizedJob, Platform, RawJob, SourceConfig, Tier
 from jobagent.core.registry import load_search_specs
 from jobagent.pipeline import filter_config as cfg
-from jobagent.pipeline.filter import filter_jobs, passes, title_rejection, with_details, words
+from jobagent.pipeline.filter import (
+    filter_jobs,
+    passes,
+    startup_job_passes,
+    title_rejection,
+    with_details,
+    words,
+)
 from jobagent.pipeline.normalize import normalize
 
 T1, START, OTHER = Tier.T1, Tier.T1_STARTUP, Tier.OTHER
@@ -138,6 +145,62 @@ TITLES: list[tuple[str, bool, str]] = [
 )
 def test_title_rejection_hardware(title: str, reason: str | None) -> None:
     assert title_rejection(title) == reason
+
+
+@pytest.mark.parametrize(
+    ("title", "reason"),
+    [
+        # student placements
+        ("Founding Engineer Co-op", "excluded:co op"),
+        ("Software Engineer Coop, Fall 2027", "excluded:coop"),
+        ("Working Student Backend Engineer", "excluded:working student"),
+        ("Werkstudent Software Engineer", "excluded:werkstudent"),
+        ("Apprentice Software Engineer", "excluded:apprentice"),
+        ("Software Engineer, Industrial Placement", "excluded:industrial placement"),
+        ("Senior Backend Engineer, Student Experience", None),
+        ("Senior Platform Engineer, Ad Placement", None),
+        # another language than English
+        ("Forward Deployed Engineer - French Speaking", "excluded:language"),
+        ("Founding Engineer (Swedish-speaking)", "excluded:language"),
+        ("Backend Engineer, German and English speaker", "excluded:language"),
+        ("Backend Engineer, fluent in Dutch", "excluded:language"),
+        ("Bilingual Platform Engineer", "excluded:language"),
+        ("Backend Engineer (English speaking)", None),
+        ("Senior Japanese NLP Engineer", None),  # the subject of the work, not a requirement
+        ("Software Engineer, Native Learning Experiences", None),
+        ("Senior Backend Engineer, Polish and Performance", None),
+        ("Backend Engineer (German required)", "excluded:language"),
+        ("Native German Speaker, Backend Engineer", "excluded:language"),
+        ("Backend Engineer (Bilingual English/Spanish)", "excluded:language"),
+        ("Backend Engineer, Spanish/English Bilingual", "excluded:language"),
+        ("Senior Software Engineer, React Native (German market)", None),
+        ("Senior Platform Engineer, Cloud Native - Polish team", None),
+        ("Senior ML Engineer, Japanese Speaker Recognition", None),
+        ("Senior Backend Engineer, Spanish-Speaking Markets", None),
+        ("Senior Backend Engineer, Bilingual Learning", None),
+        ("Backend Engineer (English or French speaking)", None),
+        ("Backend Engineer (French or English speaking)", None),
+        # the word is the product, not the job
+        ("Backend Engineer, Placement Student", "excluded:placement student"),
+        ("Senior Backend Engineer, Apprenticeship Platform", None),
+        ("Backend Engineer, Apprenticeship Platform", None),
+        ("Senior Gameplay Engineer, Co-op", None),
+        ("Senior Engineer, Trainee Experience", None),
+    ],
+)
+def test_title_rejection_placements_and_languages(title: str, reason: str | None) -> None:
+    assert title_rejection(title) == reason
+
+
+@pytest.mark.parametrize(
+    "title", [t for t, _, _ in TITLES] + ["Founding Engineer", "Founding Engineer Co-op"]
+)
+@pytest.mark.parametrize("years", [(None, None), (2, None), (4, None), (5, 9), (8, None)])
+def test_a_stored_startup_job_gets_the_same_answer(title: str, years: tuple[int | None, int | None]) -> None:
+    for location in ("Bengaluru, India", "Remote", "Austin, TX", ""):
+        crawled = job(title, location, min_yoe=years[0], max_yoe=years[1])
+        stored = startup_job_passes(title=title, location_raw=location, min_yoe=years[0], max_yoe=years[1])
+        assert stored == passes(crawled, company(START))
 
 
 @pytest.mark.parametrize(("title", "ok", "reason"), TITLES)
@@ -403,6 +466,9 @@ def test_config_phrases_are_in_words_form() -> None:
         + cfg.PLAIN_TITLES
         + cfg.STARTUP_TITLE_KEYWORDS
         + cfg.EXCLUDED_WORDS
+        + cfg.STUDENT_WORDS
+        + cfg.STUDENT_EXEMPT
+        + cfg.LANGUAGES
         + cfg.EXCLUSION_ALLOWED
     )
     for phrase in phrases:

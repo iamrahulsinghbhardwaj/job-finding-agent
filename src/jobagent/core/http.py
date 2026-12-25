@@ -109,6 +109,14 @@ class Page:
     text: str
 
 
+@dataclass(frozen=True)
+class Download:
+    """A binary response and its Last-Modified time (None: header missing or unreadable)."""
+
+    content: bytes
+    last_modified: datetime | None
+
+
 class PoliteClient:
     def __init__(
         self,
@@ -167,6 +175,11 @@ class PoliteClient:
     async def get_bytes(self, url: str, params: Params = None) -> bytes:
         """Raw body, for binary files such as the CV PDF."""
         return (await self._get(url, params)).content
+
+    async def get_file(self, url: str, params: Params = None) -> Download:
+        """Like get_bytes, plus when the server says the file last changed."""
+        response = await self._get(url, params)
+        return Download(response.content, _http_date(response.headers.get("Last-Modified")))
 
     def stats(self) -> dict[str, DomainStats]:
         """Per-domain counts (copies), for the run log."""
@@ -257,6 +270,16 @@ def _query(params: Params) -> httpx.QueryParams | None:
     return httpx.QueryParams(params if isinstance(params, Mapping) else list(params))
 
 
+def _http_date(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+
+
 def _parse_retry_after(value: str | None) -> float | None:
     """Retry-After is either delay-seconds or an HTTP date."""
     if value is None:
@@ -264,10 +287,7 @@ def _parse_retry_after(value: str | None) -> float | None:
     value = value.strip()
     if value.isdigit():
         return float(value)
-    try:
-        when = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+    when = _http_date(value)
+    if when is None:
         return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=UTC)
     return max(0.0, (when - datetime.now(UTC)).total_seconds())

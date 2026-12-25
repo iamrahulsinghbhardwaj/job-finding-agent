@@ -230,7 +230,7 @@ Agency is used only where the next step cannot be known in advance; everything e
 
 **Suggestion score** = problem-space fit (high) + fresh signal in last ~30 days (high) + stage fit, seed to Series B with 10–150 people (medium) + remote or India openness (medium), adjusted by learned preference weights.
 
-**Suggester (Brick 28, scoring fixed before Brick 29)** (`pipeline/suggest.py`; `python -m jobagent.jobs.suggest --show | --preview | --estimate | --score-all | --clear-unshown`). Scheduled runs make suggestions only when `SUGGEST_ENABLED` is true (off until Brick 29 shows them).
+**Suggester (Brick 28, scoring fixed before Brick 29)** (`pipeline/suggest.py`; `python -m jobagent.jobs.suggest --show | --preview | --estimate | --score-all | --clear-unshown`). Scheduled runs make suggestions, and the digest shows them, only when `SUGGEST_ENABLED` is true (off until my CV is updated).
 
 1. Expire: a suggestion with no command for 14 days becomes `expired`, with a 30-day cool-off.
 2. Once a day: if the suggester created rows since midnight IST (any status now, e.g. already drafted), the run reuses them and creates none.
@@ -260,7 +260,7 @@ Cheap deterministic steps run first, so the LLM only sees the 5–10% of jobs th
 
 1. **Normalize** every raw job to one schema: source job ID, company, title, location, apply URL, posted date, description hash. Locations map to ISO country codes; vague ones ("Multiple Locations, EMEA") go to an LLM classifier once and are cached.
 2. **Dedupe** with an upsert on (company, source job ID), tracking `first_seen` and `last_seen`. Cross-source duplicates (a YC listing and the same role on Ashby) collapse on company + normalized title + country (`pipeline/dedupe.merge_yc_duplicates`, every run, after every source is stored). Same-source jobs and jobs without a country are never merged. The company's own board record is kept (its link, text, ranking and digest line); the YC row is closed with `merged_into_id` pointing at it. Only the board job's empty fields are filled from YC: the salary (all three fields together, never mixed with the board's), the years, the visa text and, if the board's label is Unknown, the label YC's visa field gives. A merge never makes a job new or sends it again: a board job found after its YC listing takes the YC row's first-seen run, and the "already emailed" check follows `merged_into_id` both ways. The link is never cleared: if the board job goes and YC still lists the role, the YC row is active again but stays linked, so a role already emailed as the board job is never emailed again. Checked on Revion (16 Dec 2026): YC's Founding Engineer is London / Remote, £90K–£150K; Ashby's is New York, $150K–$275K: different openings, kept apart.
-3. **Rule filter** per tier: location, title keywords, excluded words (Staff, Principal, Manager, Intern, Contract), hardware disciplines (Mechanical, Electrical, Firmware and the like, unless the title also says Software), experience 3 to 6 years for Tier 1 and Tier 1 Startups (overlap rule).
+3. **Rule filter** per tier: location, title keywords, excluded words (Staff, Principal, Manager, Intern, Co-op and other student placements, Contract), a required language other than English ("French Speaking"; not "English or French speaking", nor a language that is the product or market; `filter_config.LANGUAGES`), hardware disciplines (Mechanical, Electrical, Firmware and the like, unless the title also says Software), experience 3 to 6 years for Tier 1 and Tier 1 Startups (overlap rule).
    **Visa label** (`pipeline/visa.py`, Brick 25; display only, never a filter): one of Sponsors visa / No sponsorship / Remote OK / India-based / Unknown, the first that applies: India among the job's countries → India-based (a Bengaluru role "must be authorized to work in India" stays India-based); the YC listing's visa field (Brick 27; "US citizen/visa only" is No sponsorship for a US job or one with no readable country; for a job only outside the US it says nothing, so the description decides, else Unknown); explicit description phrases, sentence by sentence (a negated sponsorship or a work-authorization requirement → No sponsorship, checked first; a sponsor word within 8 words of visa / H-1B / work permit / immigration → Sponsors visa; both in one posting → Unknown); a remote role whose location says anywhere / worldwide / global → Remote OK; else Unknown. Never from company size, or from a country alone. Relocation help alone, conference or benefits "sponsorship" and travel visas say nothing. Refreshed only from listings with a description (like the years); recomputed when ranking fetches a full posting. After a rule change, `python -m jobagent.jobs.visa --relabel [--dry-run]` recomputes stored labels of jobs with a listing visa field; a row whose description text is not stored keeps a label that may come from that description, except a missing/Unknown label or the old citizens-only No sponsorship on a job only outside the US. Finding (14 Dec 2026): of 541 postings searched (359 stored descriptions, 182 on the 17 startup boards) none offered sponsorship; one required US work authorization.
 4. **LLM rank** only jobs where `first_seen` is this run. Input: job description + my CV (source of truth for skills, projects and experience). Output via OpenAI Structured Outputs: score 0–100, fit (High / Medium / Low), one-line reason. Batched, small model.
 5. **Mark stale:** a job missing for 3 consecutive runs is closed.
@@ -277,20 +277,33 @@ One HTML email per run, ordered by how hard each role is to get and how much it 
 | --- | --- | --- | --- |
 | 1 | Tier 1 — India | New jobs, High and Medium | None |
 | 2 | Tier 1 — Europe | New jobs; star on US-transfer-path companies | Top 10 |
-| 3 | Tier 1 Startups — Hot signals | Companies with a fresh trigger; draft ready to review | Top 5 |
+| 3 | Hot signals | Startups with a signal from the last 7 days not shown yet, newest first: each new role (location, visa label, job code, link) or the signal in plain words, one_liner, why_you if a fit is cached | Top 5 |
 | 4 | Tier 1 Startups — Open roles | Two sections: **Can apply** (India, Europe hubs, remote including India, and no country: bare "Remote" tagged "Remote (unspecified)", unreadable locations "Location unclear") and **Outreach only** (every other location); visa label on each line | High in full, top 10 Medium, rest compact |
 | 5 | Other — India | Only if triggered (§4): new jobs, High only, compact rows below Tier 1 | Top 5 |
-| 6 | Take your shot | 3–5 suggested startups with reason, angle, contact | 5 |
+| 6 | Take your shot | Today's suggestions: one_liner, why_you, angle, size and batch, open matching roles, any fresh signal, YC and website links (contact: research agent) | 5 |
 | 7 | Outreach tracker | Drafts waiting, follow-ups due, replies | n/a |
-| 8 | Unreviewed companies | New companies with a suggested tier | n/a |
+| 8 | Unreviewed companies (v2, with VC ingestion) | New companies with a suggested tier | n/a |
 
-Each job line: score badge · company · title · location · required experience · pay (the board's own pay text, else the structured yearly salary, e.g. "£90K–£150K") · days since posted · one-line reason · Apply link.
+Each job line: score badge · job code · company · title · location · required experience · pay (the board's own pay text, else the structured yearly salary, e.g. "£90K–£150K") · days since posted · one-line reason · Apply link.
 
 **Warnings** appear above the sections of the next digest sent (Brick 27): the YC directory blocked for 3 runs in a row (it skips every run after a block until `--unblock`, so the runs started since the block are counted), and the YC job pages host blocked 3 runs in a row. A warning alone sends no email.
 
-Subject carries the counts, e.g. "14 new: 3 Tier 1, 6 Startup, 5 Other". No new matches → no email.
+**Startup companies (Brick 29)** (`digest/startups.py`):
 
-**Actions are reply commands**, e.g. `draft 2`, `skip 3 stack`, `snooze 1`, `confirm 4 t1_startup`. The next run reads replies from Gmail, so the learning loop needs no server and hosting stays free.
+- **Numbers:** one sequence 1..N per email, Hot signals then Take your shot, companies only. Written to `digest_item` in the same commit as "sending", before the email leaves. Jobs carry a code instead, `J<job id>` (the lowest id of a merged line), the same in every email.
+- **Shown once:** a company counts as shown when a sent (or still unsettled) run numbered it; a failed send shows everything again. A line prints all of the company's fresh signals, also under Take your shot, so each signal is seen once (except one held back because its role was closed when the line was shown). Nothing else is stored.
+- **Take your shot:** today's (IST) suggestions still `suggested` and not shown yet: the first digest sent that day, or the evening one when the morning send failed or had no suggestions. Absent while `SUGGEST_ENABLED` is off.
+- **Hot signals:** a role signal counts only while its job, or the board job it was merged into, is active. The role must also pass the normal job filter, first engineering posts included, not be in the same email's job sections, not have been emailed as a job already, and not be ranked Low for the current profile (unranked may stay); a company left without news is not shown; a later role that fits has its own `new_role` signal. A company whose every opening says "No sponsorship" is left out (the suggester's rule). At most 3 roles per company, then "+N more". A company I closed (skip, snooze, contact) stays hidden while it cools off; a suggestion that expired unanswered does not hide one. Over the cap, companies wait for the next digest; the run summary counts them.
+- **Command hints** only when `COMMANDS_ENABLED` is true (default off; the reply parser turns it on).
+- A digest with only startups is sent. If these sections cannot be built, the jobs still go out, with a warning.
+
+**Footer** (email only, never logged): "Matched against: <current title> at <company> · <top 3 domains> · CV updated <date>", plus "check your CV" when the file is over 90 days old. The date is the CV file's Last-Modified; left out when unreadable.
+
+**Size:** Gmail cuts an email off at about 102 KB. 62 full job lines + 10 companies take 72 KB; about 95 full lines fit. Job lines have no cap, so above 100 KB a note at the top says to open the entire message. The run summary prints the size.
+
+Subject carries the counts, e.g. "14 new: 8 Tier 1, 6 Startup · 5 to reach out to · 3 startups with news" (Take your shot, then Hot signals). No new jobs or startups → no email.
+
+**Actions are reply commands**, e.g. `draft 2`, `skip 3 stack`, `snooze 1`; `confirm 4 t1_startup` is v2. The next run reads replies from Gmail, so the learning loop needs no server and hosting stays free.
 
 ---
 
@@ -309,7 +322,7 @@ The tables live in one Postgres database; the company row is the hub everything 
 | Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed / expired), gmail_draft_id, brief_json, score_json, drafted_at, followed_up_at, last_action_at, cool_off_until, created_at | One open row per company (partial unique index); drafts only; the daily cap counts first drafts and follow-ups |
 | Company fit | company_id, effective_profile_hash, model, fit, why_you, angle, signal_watermark, scored_at | The suggester's LLM fit, reused for 30 days unless a newer signal or another profile |
 | Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error | Reply commands; unique per Gmail message, so applied once |
-| Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its job or company; unique per (run_id, number) |
+| Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its company (jobs use their own code); unique per (run_id, number). Also says which companies were shown, and when |
 | Run | id, started_at, finished_at, per_source_counts (JSON), emailed_job_ids, cost_usd | Idempotency + observability |
 | Board check | id, company_id (unique), outcome (found / not_found / mismatch / blocked / failed / not_started / stale), platform, tenant, checked_at, retry_after, attempts, error | Last board-detection outcome per startup; drives the daily cap and retries |
 | Ingest run | id, name (e.g. `yc`), started_at, finished_at, status (running / ok / failed / blocked / unblocked), counts (JSON), error | Company-directory ingestions: daily cadence and the stop rule. Counts and error type only |

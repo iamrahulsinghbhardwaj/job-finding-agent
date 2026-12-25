@@ -17,6 +17,7 @@ NOT_SECRET = {
     "RANK_TOKEN_BUDGET",
     "SUGGEST_TOKEN_BUDGET",
     "SUGGEST_ENABLED",
+    "COMMANDS_ENABLED",
 }  # repo variables, not secrets
 TIMER_ONLY = {"HEALTHCHECK_URL"}  # passed only on Logic App (trigger=timer) runs
 

@@ -236,6 +236,8 @@ def test_clear_unshown_finds_only_untouched_never_shown_suggester_rows(session: 
     shown = outreach.suggest(session, shown_company, now=NOW, score=score)
     run_id = repo.start_run(session)
     session.add(DigestItem(run_id=run_id, number=1, kind="company", ref_id=shown_company))
+    repo.begin_digest(session, run_id, [], "<shown@test>")
+    repo.mark_digest_sent(session, run_id, "gmail-1")
     session.flush()
 
     assert store.unshown_suggestions(session) == [plain.id]

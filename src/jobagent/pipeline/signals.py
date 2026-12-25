@@ -8,7 +8,8 @@
   size stored GROWTH_AFTER or longer ago; dated when the new size was stored.
 
 "Engineering" is the filter's title rule only (filter.title_rejection: an engineering word, no excluded
-word), not location or years: a role counts even when it is no fit for me. A job is a new posting only
+word), not location or years: a role counts even when it is no fit for me
+(the digest's Hot signals apply the whole filter). A job is a new posting only
 if a run after the board's first crawl stored it (source.first_crawl_run_id): what a board lists the
 first time we read it was already open, so a newly found board is never a burst of "new roles".
 

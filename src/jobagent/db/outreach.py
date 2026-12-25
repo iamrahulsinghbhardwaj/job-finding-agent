@@ -71,6 +71,15 @@ def cooling_off(session: Session, as_of: datetime) -> set[int]:
     return set(session.scalars(stmt))
 
 
+def closed_cooling_off(session: Session, as_of: datetime) -> set[int]:
+    """Only the cool-offs that started because I closed the outreach (a skip, a snooze, a contact), not
+    those of a suggestion that expired unanswered: a fresh signal there is still news."""
+    stmt = select(Outreach.company_id).where(
+        Outreach.status == CLOSED, Outreach.cool_off_until > aware(as_of, "as_of")
+    )
+    return set(session.scalars(stmt.distinct()))
+
+
 def suggest(
     session: Session, company_id: int, *, now: datetime, score: Mapping[str, Any] | None = None
 ) -> Outreach:

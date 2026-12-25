@@ -16,7 +16,42 @@
 {% for warning in digest.warnings %}
 <div style="margin-top:12px;padding:8px 10px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:13px;">&#9888; {{ warning }}</div>
 {% endfor %}
-{% for section in digest.sections %}
+{% if clip_note %}
+<div style="margin-top:12px;font-size:13px;color:#92400e;">{{ clip_note }}</div>
+{% endif %}
+{% for name, section in digest.blocks %}
+{% if name != "jobs" %}
+<div style="font-size:16px;font-weight:700;border-bottom:2px solid #e4e4e7;padding:20px 0 6px;">{{ name }} <span style="font-weight:400;color:#71717a;">({{ section|length }})</span></div>
+{% if command_hint %}
+<div style="font-size:12px;color:#71717a;padding-top:4px;">{{ command_hint }}</div>
+{% endif %}
+{% for number, line in section %}
+<div style="padding:10px 0;border-bottom:1px solid #f4f4f5;">
+<div style="font-weight:600;">{{ number }}. {{ line.name }} <span style="font-size:13px;font-weight:400;color:#52525b;">{{ line.facts }}</span></div>
+{% if line.one_liner %}
+<div style="font-size:13px;color:#52525b;padding-top:2px;">{{ line.one_liner }}</div>
+{% endif %}
+{% for role in line.news %}
+<div style="font-size:13px;padding-top:3px;"><span style="color:#b45309;">{{ role.news }}:</span> {% if role.url %}<a href="{{ role.url }}" style="color:#2563eb;">{{ role.title }}</a>{% else %}{{ role.title }}{% endif %} &middot; {{ role.location }} &middot; Visa: {{ role.visa }} &middot; {{ role.code }}</div>
+{% endfor %}
+{% if line.more_news %}
+<div style="font-size:13px;color:#52525b;">+{{ line.more_news }} more</div>
+{% endif %}
+{% if line.signal %}
+<div style="font-size:13px;color:#b45309;padding-top:3px;">{{ line.signal }}</div>
+{% endif %}
+{% if line.why_you %}
+<div style="font-size:13px;padding-top:3px;"><b>Why you:</b> {{ line.why_you }}</div>
+{% endif %}
+{% if line.angle %}
+<div style="font-size:13px;padding-top:3px;"><b>Angle:</b> {{ line.angle }}</div>
+{% endif %}
+{% if line.yc_url or line.website %}
+<div style="font-size:13px;padding-top:3px;">{% if line.yc_url %}<a href="{{ line.yc_url }}" style="color:#2563eb;">YC page</a>{% endif %}{% if line.yc_url and line.website %} &middot; {% endif %}{% if line.website %}<a href="{{ line.website }}" style="color:#2563eb;">Website</a>{% endif %}</div>
+{% endif %}
+</div>
+{% endfor %}
+{% else %}
 <div style="font-size:16px;font-weight:700;border-bottom:2px solid #e4e4e7;padding:20px 0 6px;">{{ section.name }} <span style="font-weight:400;color:#71717a;">({{ section.count }})</span></div>
 {% if section.stars %}
 <div style="font-size:12px;color:#71717a;padding-top:4px;">&#9733; company with a US transfer path</div>
@@ -24,7 +59,7 @@
 {% for line in section.full %}
 <div style="padding:10px 0;border-bottom:1px solid #f4f4f5;">
 <div style="font-weight:600;"><span style="display:inline-block;min-width:30px;padding:1px 4px;border-radius:5px;text-align:center;color:#fff;background:{{ badge_color(line.fit) }};">{{ line.score }}</span> {% if line.star %}<span style="color:#ca8a04;">&#9733;</span> {% endif %}{{ line.company }} &middot; {{ line.title }}</div>
-<div style="font-size:13px;color:#52525b;padding-top:2px;">{{ line.location }}{% if line.tag %} <i>[{{ line.tag }}]</i>{% endif %}{% if line.visa %} &middot; Visa: {{ line.visa }}{% endif %} &middot; {{ line.yoe }}{% if line.pay %} &middot; {{ line.pay }}{% endif %} &middot; {{ days_text(line.days_posted) }}{% if line.rule %} &middot; <i>rule score</i>{% endif %}{% if line.title_only %} &middot; <i>ranked on title only</i>{% endif %}{% if line.duplicates %} &middot; +{{ line.duplicates }} identical posting{{ "s" if line.duplicates > 1 }}{% endif %}</div>
+<div style="font-size:13px;color:#52525b;padding-top:2px;">{{ line.location }}{% if line.tag %} <i>[{{ line.tag }}]</i>{% endif %}{% if line.visa %} &middot; Visa: {{ line.visa }}{% endif %} &middot; {{ line.yoe }}{% if line.pay %} &middot; {{ line.pay }}{% endif %} &middot; {{ days_text(line.days_posted) }}{% if line.rule %} &middot; <i>rule score</i>{% endif %}{% if line.title_only %} &middot; <i>ranked on title only</i>{% endif %}{% if line.duplicates %} &middot; +{{ line.duplicates }} identical posting{{ "s" if line.duplicates > 1 }}{% endif %} &middot; {{ line.code }}</div>
 <div style="font-size:13px;padding-top:3px;">{{ line.reason }} <a href="{{ line.url }}" style="color:#2563eb;font-weight:600;text-decoration:none;">Apply&nbsp;&rarr;</a></div>
 </div>
 {% endfor %}
@@ -32,12 +67,16 @@
 <div style="font-size:13px;font-weight:600;color:#52525b;padding:12px 0 4px;">More Medium matches ({{ section.compact|length }})</div>
 <div style="font-size:13px;">
 {% for line in section.compact %}
-<b style="color:{{ badge_color(line.fit) }};">{{ line.score }}</b> {% if line.star %}&#9733; {% endif %}{{ line.company }} &middot; {{ line.title }} &middot; {{ line.location }}{% if line.tag %} <i>[{{ line.tag }}]</i>{% endif %}{% if line.visa %} &middot; Visa: {{ line.visa }}{% endif %}{% if line.rule %} &middot; <i>rule score</i>{% endif %}{% if line.title_only %} &middot; <i>ranked on title only</i>{% endif %} &middot; <a href="{{ line.url }}" style="color:#2563eb;">Apply</a><br>
+<b style="color:{{ badge_color(line.fit) }};">{{ line.score }}</b> {% if line.star %}&#9733; {% endif %}{{ line.company }} &middot; {{ line.title }} &middot; {{ line.location }}{% if line.tag %} <i>[{{ line.tag }}]</i>{% endif %}{% if line.visa %} &middot; Visa: {{ line.visa }}{% endif %}{% if line.rule %} &middot; <i>rule score</i>{% endif %}{% if line.title_only %} &middot; <i>ranked on title only</i>{% endif %} &middot; {{ line.code }} &middot; <a href="{{ line.url }}" style="color:#2563eb;">Apply</a><br>
 {% endfor %}
 </div>
 {% endif %}
+{% endif %}
 {% endfor %}
-<div style="font-size:12px;color:#a1a1aa;padding-top:20px;">Scores: 75+ High, 50&ndash;74 Medium, ranked against your CV profile. Links come from the job boards. Jobs in this email are not sent again.</div>
+<div style="font-size:12px;color:#a1a1aa;padding-top:20px;">{% if digest.sections %}Scores: 75+ High, 50&ndash;74 Medium, ranked against your CV profile. Links come from the job boards. Jobs in this email are not sent again.{% endif %}</div>
+{% if digest.footer %}
+<div style="font-size:12px;color:#71717a;padding-top:6px;">{{ digest.footer }}</div>
+{% endif %}
 </td></tr>
 </table>
 </td></tr>

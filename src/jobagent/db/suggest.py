@@ -15,8 +15,8 @@ from sqlalchemy.orm import Session
 
 from jobagent.core.clock import aware
 from jobagent.core.models import Tier
-from jobagent.db import outreach, repo
-from jobagent.db.models import Company, CompanyFit, DigestItem, Job, Outreach, Ranking, Signal
+from jobagent.db import digest_items, outreach, repo
+from jobagent.db.models import Company, CompanyFit, Job, Outreach, Ranking, Signal
 
 MIN_TEAM = 3
 MAX_TEAM = 150
@@ -238,19 +238,22 @@ def has_prompt_hash(session: Session) -> bool:
 
 def unshown_suggestions(session: Session) -> list[int]:
     """Ids of suggester rows still "suggested" that nothing ever touched (last action = creation)
-    and whose company was never in a digest: safe to remove."""
-    shown = select(DigestItem.ref_id).where(DigestItem.kind == "company")
+    that no digest has shown (one that failed to send does not count): safe to remove."""
+    shown = digest_items.companies_shown(session)
     stmt = (
-        select(Outreach.id)
+        select(Outreach.id, Outreach.company_id, Outreach.created_at)
         .where(
             outreach.from_suggester(),
             Outreach.status == outreach.SUGGESTED,
             Outreach.last_action_at == Outreach.created_at,
-            Outreach.company_id.not_in(shown),
         )
         .order_by(Outreach.id)
     )
-    return list(session.scalars(stmt))
+    return [
+        r.id
+        for r in session.execute(stmt)
+        if not digest_items.suggestion_shown(shown, r.company_id, r.created_at)
+    ]
 
 
 def delete_outreach(session: Session, ids: Sequence[int]) -> int:

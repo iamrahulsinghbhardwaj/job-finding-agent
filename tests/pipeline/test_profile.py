@@ -15,7 +15,7 @@ from jobagent.pipeline.profile import (
     OverridesError,
     build_profile,
     extract_text,
-    load_cv_text,
+    load_cv,
     load_overrides,
     profile_key,
     sas_days_left,
@@ -79,20 +79,32 @@ def test_profile_key_parts_cannot_run_together() -> None:
 
 
 @respx.mock
-async def test_load_cv_text_downloads_the_pdf() -> None:
-    route = respx.get(CV_URL).mock(return_value=httpx.Response(200, content=make_pdf(CV_LINES)))
+async def test_load_cv_downloads_the_pdf_and_its_date() -> None:
+    headers = {"Last-Modified": "Tue, 03 Nov 2026 08:30:00 GMT"}
+    route = respx.get(CV_URL).mock(
+        return_value=httpx.Response(200, content=make_pdf(CV_LINES), headers=headers)
+    )
     async with PoliteClient(min_delay=0) as http:
-        text = await load_cv_text(http, CV_URL)
-    assert text == "\n".join(CV_LINES)
+        cv = await load_cv(http, CV_URL)
+    assert cv.text == "\n".join(CV_LINES)
+    assert cv.updated == datetime(2026, 11, 3, 8, 30, tzinfo=UTC)
     assert route.call_count == 1
 
 
 @respx.mock
-async def test_load_cv_text_403_is_blocked_and_hides_the_signature() -> None:
+@pytest.mark.parametrize("headers", [{}, {"Last-Modified": "last Tuesday"}])
+async def test_a_missing_or_unreadable_cv_date_is_none(headers: dict[str, str]) -> None:
+    respx.get(CV_URL).mock(return_value=httpx.Response(200, content=make_pdf(CV_LINES), headers=headers))
+    async with PoliteClient(min_delay=0) as http:
+        assert (await load_cv(http, CV_URL)).updated is None
+
+
+@respx.mock
+async def test_load_cv_403_is_blocked_and_hides_the_signature() -> None:
     respx.get(CV_URL).mock(return_value=httpx.Response(403))
     async with PoliteClient(min_delay=0) as http:
         with pytest.raises(BlockedError) as info:
-            await load_cv_text(http, CV_URL)
+            await load_cv(http, CV_URL)
     assert "FAKESIG" not in str(info.value)
     assert "acct.blob.core.windows.net" in str(info.value)
 
