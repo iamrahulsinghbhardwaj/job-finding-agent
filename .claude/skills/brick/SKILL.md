@@ -1,6 +1,6 @@
 ---
 name: brick
-description: Build one brick from docs/bricks end to end (plan, independent review, build, tests, review) and leave it staged for Rahul to commit.
+description: Build one brick from docs/bricks end to end (plan, independent review, build, tests, review of the diff and the real output) and leave it staged for Rahul to commit.
 argument-hint: "<brick number> [plan]"
 disable-model-invocation: true
 ---
@@ -42,17 +42,45 @@ stop after step 3 and show the plan.
 - Run `brick-reviewer` with the brick number and "diff review". Fix blockers, re-run the checks, refresh the patch,
   review again; at most 3 rounds. If blockers remain, stop and report them.
 
-## 6. Report, then stop
-Leave everything staged. Report in this order, short and in plain words:
-1. What changed for Rahul (what he will see or be able to do).
-2. Decisions you made for him, one line each with the reason. Differences from the spec.
-3. Test results (passed, failed, skipped, time taken), and what the reviewer found and you fixed.
-4. What you are unsure about, and anything not verified.
-5. His acceptance check, copied from the spec, with exact commands.
-6. The `git commit`, `git push` and `gh pr create` commands for him to run, with a PR title and body.
+## 6. Real output review
+Only if the brick changes something Rahul sees (email, page, list). Otherwise say in `.brick/report.md` why it was
+skipped.
+- Build the real output from live data into `out/` (gitignored): read-only, no full crawl, nothing sent. If live data
+  can't show the change (for example, it needs a migration that isn't applied), use the closest real data and list
+  that under "Not verified".
+- Next to it, write `out/review-context.md` for the reviewer, who can't query the database: the output's path, which
+  sections the brick changed, a short summary of the profile and filters, and for each item its ranking and score,
+  whether it passes the filter, and when it was last emailed.
+- Run `brick-reviewer` with the brick number and "output review". Fix blockers, rebuild the output and review again;
+  at most 2 rounds. If blockers remain, stop and report them.
+- If a fix changed code: related tests, a new patch and "diff review", then the full suite once more.
+
+## 7. Report, then stop
+Leave everything staged. Write two files first:
+- `.brick/report.md`, the details: files changed, each decision with its reason, differences from the spec, test
+  results (passed, failed, skipped, time taken), what the reviewer found and you fixed, how to test, what we did and why.
+- `.brick/pr.md`, the PR text. It becomes public: no profile, CV, ranking or contact details.
+
+Then report in chat, at most 15 lines, in plain words:
+1. What Rahul will notice.
+2. Decisions made for him, one line each.
+3. Not verified.
+4. His check, copied from the spec, with exact commands.
+
+After those lines, one block with the commands for him to run: `git commit`, `git push`, and on one line
+`gh pr create --title "..." --body-file .brick/pr.md`.
+No open questions at the end: a question is either a "Stop and ask" case, asked when it came up, or already decided
+and listed.
+
+## 8. Changes after the report
+Any later change, whether Rahul asked for it or you found it, gets all of this again without him asking: the related
+tests, a new patch and "diff review", step 6 if it changes what he sees, then the full suite once. Stage it, update
+`.brick/report.md` and `.brick/pr.md`, and report as in step 7. If the PR is already open, give
+`gh pr edit --body-file .brick/pr.md` instead of `gh pr create`.
 
 ## Stop and ask
-Stop, give the question with your recommendation, and wait, when:
+Ask Rahul only in the cases below. For anything else, take the option you would recommend and list it as a decision.
+In these cases, stop, give the question with your recommendation, and wait:
 - a new dependency, service, paid product, secret, OAuth scope or external site is needed;
 - a live call is needed that the spec does not list, or a site returns 403 or a challenge;
 - real data contradicts the spec in a way that changes what Rahul gets (for example, a rule drops more than a
