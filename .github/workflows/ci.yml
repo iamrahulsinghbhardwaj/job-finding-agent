@@ -1,4 +1,7 @@
-# Lint, types and tests. No secrets: database tests skip themselves without TEST_DATABASE_URL.
+# Lint, types and tests. No secrets: the database tests run against a throwaway Postgres 18 service
+# container (the same major version as Neon, which is no longer used for tests), and the job fails
+# if any of them is skipped. Locally, point TEST_DATABASE_URL at your own Postgres 18 (README,
+# "Tests"); use port 5433 when an older Postgres already has 5432.
 name: ci
 
 on:
@@ -17,6 +20,19 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: jobagent_test
+          POSTGRES_HOST_AUTH_METHOD: trust  # a throwaway container reachable only by this job: no password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d jobagent_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -39,4 +55,21 @@ jobs:
         run: uv run pyright
 
       - name: Pytest
-        run: uv run pytest -q
+        env:
+          TEST_DATABASE_URL: postgresql://postgres@localhost:5432/jobagent_test
+        run: uv run pytest -q -rs --junitxml=pytest-report.xml
+
+      - name: No database test skipped
+        run: |
+          uv run python - <<'EOF'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("pytest-report.xml").getroot().iter("testcase")
+          db = [c for c in cases if c.get("classname", "").startswith("tests.db.")]
+          skipped = [c for c in db if c.find("skipped") is not None]
+          print(f"database tests: {len(db)}, skipped: {len(skipped)}")
+          for case in skipped:
+              print(f"  skipped: {case.get('classname')}::{case.get('name')}")
+          sys.exit(1 if skipped or not db else 0)
+          EOF
