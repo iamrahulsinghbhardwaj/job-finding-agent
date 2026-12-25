@@ -256,7 +256,7 @@ class YcCompany:
     hq_location: str | None
     niche: str | None
     regions: frozenset[str]
-    # Only orders board checks (see models.Company.is_hiring): never ranking, digest or outreach.
+    # For ordering only, never for ranking jobs: see models.Company.is_hiring.
     is_hiring: bool | None = None
 
 

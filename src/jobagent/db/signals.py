@@ -95,6 +95,12 @@ def add_signal(
     return session.execute(stmt).scalar_one_or_none() is not None
 
 
+def stored_keys(session: Session, kind: str) -> set[tuple[int, str]]:
+    """(company id, dedupe key) of every stored signal of this kind."""
+    rows = session.execute(select(Signal.company_id, Signal.dedupe_key).where(Signal.kind == kind))
+    return {(r.company_id, r.dedupe_key) for r in rows}
+
+
 def recent_signals(session: Session, since: datetime, company_id: int | None = None) -> Sequence[Signal]:
     """Signals that occurred at or after `since`, newest first."""
     stmt = select(Signal).where(Signal.occurred_at >= aware(since, "since"))

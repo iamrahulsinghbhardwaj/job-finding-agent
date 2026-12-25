@@ -73,8 +73,9 @@ class Company(Base):
     # YC directory region labels ("India", "Remote", ...): orders board detection (pipeline/board_detect)
     regions: Mapped[list[str]] = mapped_column(ARRAY(String(60)), server_default=text("'{}'"))
     # YC directory hiring flag (None: unknown). is_hiring is refreshed only for companies the YC run
-    # returns; it can stay True after a company stops hiring. Use it only to order board checks, never
-    # for ranking, digest content or outreach decisions. Actual openings come from crawled boards.
+    # returns; it can stay True after a company stops hiring. Use it only for ordering (board checks, YC
+    # job pages, new-batch companies in Hot signals), never for ranking jobs (HLD §9). Actual openings
+    # come from crawled boards.
     is_hiring: Mapped[bool | None]
 
 

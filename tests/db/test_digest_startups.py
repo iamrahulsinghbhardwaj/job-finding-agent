@@ -211,6 +211,170 @@ def test_newest_first_five_at_a_time_and_nobody_is_lost(session: Session) -> Non
     assert ids(send(session, NEXT_DAY).hot) == companies[10:]
 
 
+NEW_YEAR = datetime(2027, 1, 1, 1, 20, tzinfo=UTC)
+
+
+def batch_companies(session: Session, batch: str, n: int) -> list[int]:
+    found = [startup(session, f"{batch.lower()}-{i}") for i in range(n)]
+    session.execute(update(Company).where(Company.id.in_(found)).values(yc_batch=batch))
+    return found
+
+
+def detect_at(session: Session, at: datetime) -> None:
+    """The run's detection, its new signals stored at `at` (created_at is the real clock otherwise)."""
+    before = set(session.scalars(select(Signal.id)))
+    detect(session, at)
+    session.execute(update(Signal).where(Signal.id.not_in(before)).values(created_at=at))
+
+
+def test_a_new_batch_comes_last_two_companies_per_email(session: Session) -> None:
+    """Today's data shape: 31 December, then the two emails of 1 January."""
+    w27 = batch_companies(session, "W27", 5)
+    for batch in ("S26", "F26", "X27", "S27"):
+        batch_companies(session, batch, 2)
+    eve = NEW_YEAR - timedelta(hours=13)
+    detect_at(session, eve)
+    assert send(session, eve).hot == ()  # S26 and F26 are old news, W27 has not started
+
+    grown, hiring = startup(session, "grown"), startup(session, "hiring")
+    grow(session, grown, NEW_YEAR - timedelta(days=5))  # older than the batch's start, still first
+    open_role(session, hiring, NEW_YEAR - timedelta(days=3))
+    detect_at(session, NEW_YEAR)
+    morning = send(session, NEW_YEAR)
+    assert ids(morning.hot) == [hiring, grown, *w27[:2]]
+    assert morning.hot[2].signal == "in the new YC W27 batch"
+    assert (morning.held.waiting, morning.held.new_batch) == (0, 3)
+    assert "0 waiting, 3 new batch waiting" in (morning.summary() or "")
+
+    evening = NEW_YEAR + timedelta(hours=11)
+    detect_at(session, evening)
+    assert ids(send(session, evening).hot) == w27[2:4]
+
+
+@pytest.mark.parametrize(("others", "places"), [(3, 2), (4, 1), (5, 0), (6, 0)])
+def test_a_new_batch_only_takes_places_left_over(session: Session, others: int, places: int) -> None:
+    w27 = batch_companies(session, "W27", 3)
+    grown = [startup(session, f"co{i}") for i in range(others)]
+    for i, company in enumerate(grown):
+        grow(session, company, NEW_YEAR - timedelta(days=1) - i * HOUR)
+    detect_at(session, NEW_YEAR)
+    found = lines(session, NEW_YEAR)
+    assert ids(found.hot) == grown[:5] + w27[:places]
+    assert (found.held.waiting, found.held.new_batch) == (max(others - 5, 0), 3 - places)
+
+
+def test_a_new_batch_company_counts_as_role_news_only_with_a_role_i_can_take(session: Session) -> None:
+    fits, senior, *rest = batch_companies(session, "W27", 4)
+    open_role(session, fits, NEW_YEAR - HOUR, "fits")
+    open_role(session, senior, NEW_YEAR - HOUR, "senior", min_yoe=8)
+    detect_at(session, NEW_YEAR)
+    found = lines(session, NEW_YEAR)
+    assert ids(found.hot) == [fits, *rest]  # one with role news, then two for the batch
+    assert found.held.new_batch == 1  # senior: no role news, and last in the batch
+    assert (found.hot[0].signal, len(found.hot[0].news)) == ("in the new YC W27 batch", 1)
+    later = send(session, NEW_YEAR), send(session, NEW_YEAR + 12 * HOUR)
+    assert [(line.company_id, line.news) for line in later[1].hot] == [(senior, ())]
+
+
+def test_new_batch_companies_come_most_useful_first(session: Session) -> None:
+    """Each step of the order beats all the later ones; ids run the other way, so id alone would fail."""
+    interns, plain, low_fit, high_fit, old_fit, remote, hiring, role = batch_companies(session, "W27", 8)
+    for company, score, profile_hash in (
+        (low_fit, 40, HASH),
+        (high_fit, 90, HASH),
+        (old_fit, 99, "x" * 64),  # another profile's fit says nothing
+        (interns, 95, HASH),
+    ):
+        fit = CachedFit(company, profile_hash, "m", score, "Why.", "Angle.", 0, NEW_YEAR)
+        store.save_fits(session, [fit])
+    session.execute(
+        update(Company).where(Company.id.in_([remote, interns])).values(regions=["Partly Remote"])
+    )
+    session.execute(update(Company).where(Company.id.in_([hiring, interns])).values(is_hiring=True))
+    # signals older than 7 days: these jobs are no role news, they only order
+    past = NEW_YEAR - timedelta(days=9)
+    rank(session, open_role(session, role, past, "role", title="Founding Engineer"), 60, "Medium")
+    open_role(session, interns, past, "intern", title="Engineering Intern")  # every opening fails the filter
+    open_role(session, interns, past, "sales", title="Account Executive")
+    detect_at(session, NEW_YEAR)
+
+    order: list[int] = []
+    for i in range(4):
+        order += ids(send(session, NEW_YEAR + i * 12 * HOUR).hot)
+    assert order == [role, hiring, remote, high_fit, low_fit, plain, old_fit, interns]
+
+
+@pytest.mark.parametrize(
+    ("fit", "profile_hash", "suitable"),
+    [("Low", HASH, False), ("Medium", HASH, True), ("Low", "x" * 64, True), (None, HASH, True)],
+)
+def test_a_role_ranked_low_is_not_a_suitable_role(
+    session: Session, fit: str | None, profile_hash: str, suitable: bool
+) -> None:
+    """Not suitable, but it passes the filter: the company is ordered as one without known openings."""
+    interns, hiring, role, later = batch_companies(session, "W27", 4)
+    past = NEW_YEAR - timedelta(days=9)
+    open_role(session, interns, past, "intern", title="Engineering Intern")
+    session.execute(update(Company).where(Company.id == hiring).values(is_hiring=True))
+    job_id = open_role(session, role, past, "role", title="Founding Engineer")
+    if fit is not None:
+        rank(session, job_id, 35, fit, profile_hash)
+    detect_at(session, NEW_YEAR)
+    order = ids(send(session, NEW_YEAR).hot) + ids(send(session, NEW_YEAR + 12 * HOUR).hot)
+    assert order == ([role, hiring] if suitable else [hiring, role]) + [later, interns]
+
+
+def test_one_passing_role_among_interns_keeps_a_company_out_of_last_place(session: Session) -> None:
+    interns, mixed = batch_companies(session, "W27", 2)
+    past = NEW_YEAR - timedelta(days=9)
+    open_role(session, interns, past, "i1", title="Engineering Intern")
+    open_role(session, mixed, past, "i2", title="Engineering Intern")
+    rank(session, open_role(session, mixed, past, "low", title="Founding Engineer"), 35, "Low")
+    detect_at(session, NEW_YEAR)
+    assert ids(lines(session, NEW_YEAR).hot) == [mixed, interns]
+
+
+def test_an_india_company_ranks_as_open_and_a_closed_role_does_not_count(session: Session) -> None:
+    closed, india = batch_companies(session, "W27", 2)
+    job = open_role(session, closed, NEW_YEAR - timedelta(days=9), title="Founding Engineer")
+    session.execute(update(Job).where(Job.id == job).values(status="stale"))
+    session.execute(update(Company).where(Company.id == india).values(regions=["India"]))
+    detect_at(session, NEW_YEAR)
+    assert ids(lines(session, NEW_YEAR).hot) == [india, closed]
+
+
+@pytest.mark.parametrize("label", ["Remote OK", "India-based"])
+def test_a_jobs_label_also_makes_a_new_batch_company_open_to_me(session: Session, label: str) -> None:
+    plain, labelled = batch_companies(session, "W27", 2)
+    past = NEW_YEAR - timedelta(days=9)
+    for company, visa in ((plain, "Unknown"), (labelled, label)):  # Low: neither has a suitable role
+        rank(session, open_role(session, company, past, f"j{company}", visa=visa), 35, "Low")
+    detect_at(session, NEW_YEAR)
+    assert ids(lines(session, NEW_YEAR).hot) == [labelled, plain]
+
+
+def test_the_strict_sponsorship_rule_is_for_new_batch_companies_only(session: Session) -> None:
+    company = startup(session, "acme")
+    session.execute(update(Company).where(Company.id == company).values(regions=["Remote"]))
+    open_role(session, company, NEW_YEAR - timedelta(days=9), visa="No sponsorship")
+    grow(session, company, NEW_YEAR - HOUR)
+    assert ids(lines(session, NEW_YEAR).hot) == [company]
+
+
+def test_a_new_batch_company_whose_every_job_says_no_sponsorship_is_left_out(session: Session) -> None:
+    never, some, none = batch_companies(session, "W27", 3)
+    # a remote region would save it from the suggester's rule, not from this one
+    session.execute(update(Company).where(Company.id == never).values(regions=["Remote"], is_hiring=True))
+    past = NEW_YEAR - timedelta(days=9)
+    open_role(session, never, past, "n1", visa="No sponsorship")
+    open_role(session, some, past, "s1", visa="No sponsorship")
+    open_role(session, some, past, "s2", visa="Unknown")
+    detect_at(session, NEW_YEAR)
+    found = lines(session, NEW_YEAR)
+    assert ids(found.hot) == [some, none]
+    assert found.held.no_sponsorship == 1
+
+
 def test_only_the_last_seven_days(session: Session) -> None:
     grow(session, startup(session, "old"), MORNING - timedelta(days=7, hours=1))
     recent = startup(session, "recent")

@@ -4,9 +4,11 @@
   shown: so only the first digest sent that day, or the next one when that send failed. Only when
   SUGGEST_ENABLED is on. At most SHOTS_MAX, best score first.
 - Hot signals: confirmed Tier 1 Startups with a signal from the last HOT_DAYS days that no digest has
-  shown, newest first, at most HOT_MAX. Not a company already under Take your shot in this email, nor
-  one cooling off because I closed it, nor one whose every opening says "No sponsorship"
-  (pipeline/suggest.clear_no, the suggester's rule).
+  shown, newest first, at most HOT_MAX. A company whose only news is new_batch comes after all the
+  others, at most BATCH_MAX per email: a whole batch starts on the same day. The most useful first
+  (_by_openings, then _batch_order), and none whose every opening says "No sponsorship". Not a company already
+  under Take your shot in this email, nor one cooling off because I closed it, nor one whose every
+  opening says "No sponsorship" (pipeline/suggest.clear_no, the suggester's rule).
 
 A role signal counts only while the role is open: its job, or the board job it was merged into, is
 active, and passes my normal job filter (pipeline/filter), first engineering posts included: a role I
@@ -39,13 +41,16 @@ from jobagent.core.models import Tier
 from jobagent.db import digest_items, outreach, repo, signals
 from jobagent.db import suggest as store
 from jobagent.db.models import Company, Job, Ranking, Signal
+from jobagent.db.suggest import CachedFit, OpenJob
 from jobagent.digest.render import days_text
 from jobagent.digest.select import CompanyLine, RoleNews, job_code, place_name, visa_now
 from jobagent.pipeline.filter import startup_job_passes
-from jobagent.pipeline.suggest import IST, clear_no, day_start
+from jobagent.pipeline.suggest import IST, clear_no, day_start, open_region
+from jobagent.pipeline.visa import INDIA_BASED, NO_SPONSORSHIP, REMOTE_OK
 
 HOT_DAYS = 7
 HOT_MAX = 5
+BATCH_MAX = 2  # of the HOT_MAX, companies whose only news is their new batch
 SHOTS_MAX = 5
 TEXT_MAX = 240  # one_liner, why_you, angle: a runaway text must not fill the email
 TITLE_MAX = 70
@@ -67,6 +72,7 @@ class Held:
     """What Hot signals left out. Counts only."""
 
     waiting: int = 0  # companies over the cap: the next digest
+    new_batch: int = 0  # companies with only a new batch, over their cap: later, if still within HOT_DAYS
     cooling_off: int = 0  # companies I closed
     no_sponsorship: int = 0  # companies whose every opening says so
     closed_roles: int = 0  # signals whose role is no longer open
@@ -88,9 +94,10 @@ class StartupLines:
         if not (self.hot or self.shots or h != Held()):
             return None
         return (
-            f"startups: {len(self.shots)} take your shot, {len(self.hot)} hot signals ({h.waiting} waiting; "
-            f"left out: {h.cooling_off} cooling off, {h.no_sponsorship} no sponsorship; role signals left "
-            f"out: {h.not_matching} not matching the filter, {h.in_this_email} in this email's jobs, "
+            f"startups: {len(self.shots)} take your shot, {len(self.hot)} hot signals ({h.waiting} waiting, "
+            f"{h.new_batch} new batch waiting; left out: {h.cooling_off} cooling off, "
+            f"{h.no_sponsorship} no sponsorship; role signals left out: {h.not_matching} not matching the "
+            f"filter, {h.in_this_email} in this email's jobs, "
             f"{h.already_sent} already emailed, {h.ranked_low} ranked Low, "
             f"{h.closed_roles} closed)"
         )
@@ -115,14 +122,29 @@ def startup_lines(
     companies = _companies(session, fresh)
     jobs = store.open_jobs(session, fresh)
     refused = {c for c in fresh if clear_no(jobs.get(c, []), companies[c].regions)}
+    batch_only = {c for c, found in fresh.items() if _only_new_batch(found)}
+    refused |= {c for c in batch_only if _all_say_no(jobs.get(c, []))}
     hot_ids = [c for c in fresh if c not in taken | cooling | refused]
     hot_ids.sort(key=lambda c: (-_newest(fresh[c]).timestamp(), c))
-    chosen = hot_ids[:HOT_MAX]
-    cached = store.cached_fits(session, chosen).items()
-    why = {c: fit.why_you for c, fit in cached if fit.effective_profile_hash == effective_hash}
+    news = [c for c in hot_ids if c not in batch_only]
+    batch = [c for c in hot_ids if c in batch_only]
+    fits = {c: f.fit for c, f in _current_fits(session, batch, effective_hash).items()}
+    suitable, unsuitable = _by_openings(session, batch, effective_hash)
+    batch.sort(
+        key=lambda c: (
+            c in unsuitable,
+            c not in suitable,
+            *_batch_order(companies[c], jobs.get(c, []), fits.get(c)),
+        )
+    )
+    chosen = news[:HOT_MAX]
+    batch_places = min(BATCH_MAX, HOT_MAX - len(chosen))
+    chosen += batch[:batch_places]
+    why = {c: fit.why_you for c, fit in _current_fits(session, chosen, effective_hash).items()}
     hot = [_line(companies[c], fresh[c], now, why_you=why.get(c)) for c in chosen]
     held = Held(
-        waiting=len(hot_ids) - len(chosen),
+        waiting=len(news[HOT_MAX:]),
+        new_batch=len(batch[batch_places:]),
         cooling_off=len(cooling & fresh.keys()),
         no_sponsorship=len(refused - cooling - taken),
         closed_roles=dropped["closed"],
@@ -325,6 +347,48 @@ def _line(
         yc_url=YC_PAGE + quote(company.slug, safe="") if from_yc else None,
         website=web_url(company.website),
     )
+
+
+def _only_new_batch(found: Sequence[FreshSignal]) -> bool:
+    return all(s.kind == signals.NEW_BATCH for s in found)
+
+
+def _all_say_no(jobs: Sequence[OpenJob]) -> bool:
+    """Stricter than clear_no: a place or region open to me does not save a new-batch company."""
+    return bool(jobs) and all(j.visa_label == NO_SPONSORSHIP for j in jobs)
+
+
+def _batch_order(company: Company, jobs: Sequence[OpenJob], fit: int | None) -> tuple[bool, bool, int, int]:
+    """After the openings (_by_openings): hiring (YC's flag), India or remote (YC's regions or a job's
+    label), the best cached fit (none: last), then id."""
+    open_to_me = open_region(company.regions or ()) or any(
+        j.visa_label in (INDIA_BASED, REMOTE_OK) for j in jobs
+    )
+    return company.is_hiring is not True, not open_to_me, -fit if fit is not None else 1, company.id
+
+
+def _by_openings(session: Session, ids: Sequence[int], effective_hash: str) -> tuple[set[int], set[int]]:
+    """(companies with a suitable role, companies whose every opening fails my filter). Suitable: passes
+    my filter and is not ranked Low for the current profile. The first group goes first and the second
+    last; a company with no known opening, or whose only fitting roles are ranked Low, is in neither."""
+    stmt = select(Job).where(Job.company_id.in_(ids), Job.status == repo.ACTIVE, Job.merged_into_id.is_(None))
+    low = _ranked_low(session, effective_hash)
+    known: set[int] = set()
+    passing: set[int] = set()
+    suitable: set[int] = set()
+    for job in session.scalars(stmt):
+        known.add(job.company_id)
+        if _passes_filter(job):
+            passing.add(job.company_id)
+            if job.id not in low:
+                suitable.add(job.company_id)
+    return suitable, known - passing
+
+
+def _current_fits(session: Session, ids: Sequence[int], effective_hash: str) -> dict[int, CachedFit]:
+    """Cached fits made for the current profile."""
+    cached = store.cached_fits(session, ids)
+    return {c: fit for c, fit in cached.items() if fit.effective_profile_hash == effective_hash}
 
 
 def _newest(found: Sequence[FreshSignal]) -> datetime:

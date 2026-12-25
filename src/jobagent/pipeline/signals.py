@@ -1,7 +1,7 @@
 """Signals from data we already collect (HLD §6), for confirmed Tier 1 Startups only. No news scraping.
 
-- new_batch: yc_batch is the newest batch we hold or the one before it, once that batch has started;
-  dated by the batch's start.
+- new_batch: yc_batch is one of the two newest batches we hold that have started (YC lists a few
+  companies of future batches early: those do not count); dated by the batch's start.
 - first_eng_post: the company's earliest engineering job, if it is a new posting; dated by first_seen.
 - new_role: an engineering job first seen in the last NEW_ROLE_DAYS, if it is a new posting.
 - team_growth: team_size is GROWTH_PERCENT or more above AND GROWTH_MIN_PEOPLE or more people above the
@@ -20,7 +20,7 @@ again, or every run, never stores an event twice. Never commits. Counts only in 
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -33,7 +33,7 @@ from jobagent.db.repo import CONFIRMED
 from jobagent.ingest.yc_directory import Batch, parse_batch
 from jobagent.pipeline.filter import title_rejection
 
-LATEST_BATCHES = 2  # the newest batch we hold and the one before it
+LATEST_BATCHES = 2  # the newest started batch we hold and the one before it
 NEW_ROLE_DAYS = 7
 GROWTH_AFTER = timedelta(days=30)
 GROWTH_PERCENT = 20
@@ -53,10 +53,10 @@ def is_engineering(title: str) -> bool:
     return title_rejection(title) is None
 
 
-def latest_batches(codes: set[str]) -> list[Batch]:
-    """The LATEST_BATCHES newest batches among these yc_batch values, newest first."""
-    batches = sorted({b for b in (parse_batch(c) for c in codes) if b is not None}, reverse=True)
-    return batches[:LATEST_BATCHES]
+def latest_batches(codes: set[str], today: date) -> list[Batch]:
+    """The LATEST_BATCHES newest batches among these yc_batch values that have started, newest first."""
+    batches = {b for b in (parse_batch(c) for c in codes) if b is not None and b.start <= today}
+    return sorted(batches, reverse=True)[:LATEST_BATCHES]
 
 
 def grew(before: int, now: int) -> bool:
@@ -84,11 +84,11 @@ def _add(session: Session, report: SignalReport, kind: str, **values: Any) -> No
 
 
 def _new_batch(session: Session, companies: Sequence[Any], now: datetime, report: SignalReport) -> None:
-    latest = latest_batches({c.yc_batch for c in companies if c.yc_batch})
-    started = {b.code: b for b in latest if b.start <= now.date()}
+    latest = {b.code for b in latest_batches({c.yc_batch for c in companies if c.yc_batch}, now.date())}
+    stored = store.stored_keys(session, store.NEW_BATCH)  # one read, not hundreds of repeated inserts
     for c in companies:
         batch = parse_batch(c.yc_batch or "")
-        if batch is None or batch.code not in started:
+        if batch is None or batch.code not in latest or (c.id, batch.code) in stored:
             continue
         start = datetime(batch.start.year, batch.start.month, batch.start.day, tzinfo=UTC)
         _add(

@@ -139,7 +139,7 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
     postings older than a cut-off?; a short list for Low founding-engineer roles?
 - [x] Signals from data we already collect (Brick 26): `pipeline/signals.py` runs in every run (counts in the
   run summary); `python -m jobagent.jobs.signals --show` (last 14 days by kind; names locally only). Confirmed Tier 1
-  Startups only. new_batch (newest batch we hold or the one before, dated by the batch's start, once started);
+  Startups only. new_batch (the two newest started batches we hold, dated by the batch's start);
   first_eng_post and new_role (engineering title by the filter's word lists; never a job from the board's first
   crawl: `source.first_crawl_run_id`; new_role within 7 days); team_growth (>= 20% AND >= 3 people over the size
   stored 30+ days ago: `company_size` history, migration 0013). Idempotent on (company, kind, dedupe key). Location
@@ -182,6 +182,11 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
     <date>", plus "check your CV" when the CV is over 90 days old
   - Size: 62 full job lines + 10 companies = 72 KB; ~95 full lines fit under 100 KB. Over that, a note at the top
     says Gmail may cut the email off (job lines have no cap)
+- [x] fix-new-batch-signal: `new_batch` had never fired (companies of future batches, W27/X27/S27, counted as the
+  newest): now the two newest batches that have started; in Hot signals after role news and team growth, at most 2
+  companies per email, most useful first (suitable role, hiring, India/remote, cached
+  fit; last when every opening fails my filter), none that only says No
+  sponsorship; a team size of 0 or unknown is not printed; signals already stored are read once, not inserted again every run
 - [ ] Brick 30 (step 2): reply-command parser: `draft N`, `skip N reason`, `snooze N`, `sent N`, `replied N`
   (no `confirm`: moved to v2 by Brick 29) · Gate: none
   - From DIGEST_TO + DKIM only; N maps through the replied-to digest; each message applied once; turns on
