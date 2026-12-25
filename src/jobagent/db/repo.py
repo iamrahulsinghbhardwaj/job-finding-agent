@@ -8,10 +8,25 @@ import hashlib
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Executable, bindparam, case, func, select, tuple_, update
+from sqlalchemy import (
+    Boolean,
+    CursorResult,
+    Executable,
+    Integer,
+    bindparam,
+    case,
+    column,
+    func,
+    select,
+    tuple_,
+    update,
+    values,
+)
+from sqlalchemy.dialects.postgresql import JSONB, Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -65,45 +80,8 @@ def upsert_jobs(
     for group, refresh_years in ((with_text, True), (without_text, False)):
         for start in range(0, len(group), _BATCH):
             rows = [_row(job, company_id, source_id, run_id) for job in group[start : start + _BATCH]]
-            stmt = pg_insert(Job).values(rows)
-            # Years and the description hash refresh only from listings that carried a description.
-            years = (
-                {
-                    "min_yoe": stmt.excluded.min_yoe,
-                    "max_yoe": stmt.excluded.max_yoe,
-                    "description_hash": stmt.excluded.description_hash,
-                    "visa_label": stmt.excluded.visa_label,
-                }
-                if refresh_years
-                # no description: the stored label (perhaps from a full posting) is kept
-                else {"visa_label": func.coalesce(Job.visa_label, stmt.excluded.visa_label)}
-            )
-            stmt = stmt.on_conflict_do_update(
-                constraint="uq_job_company_id_source_job_id",
-                set_={
-                    "title": stmt.excluded.title,
-                    "location_raw": stmt.excluded.location_raw,
-                    "country": stmt.excluded.country,
-                    "city": stmt.excluded.city,
-                    **years,
-                    "url": stmt.excluded.url,
-                    "workplace_type": stmt.excluded.workplace_type,
-                    "pay_text": stmt.excluded.pay_text,
-                    "secondary_locations": stmt.excluded.secondary_locations,
-                    "visa_text": stmt.excluded.visa_text,
-                    "salary_min": stmt.excluded.salary_min,
-                    "salary_max": stmt.excluded.salary_max,
-                    "salary_currency": stmt.excluded.salary_currency,
-                    "posted_at": (
-                        func.coalesce(Job.posted_at, stmt.excluded.posted_at)
-                        if keep_posted_at
-                        else func.coalesce(stmt.excluded.posted_at, Job.posted_at)
-                    ),
-                    "last_seen": func.now(),
-                    "last_seen_run_id": run_id,
-                    "missed_runs": 0,
-                    "status": ACTIVE,
-                },
+            stmt = _upsert_statement(
+                rows, run_id, refresh_years=refresh_years, keep_posted_at=keep_posted_at
             ).returning(Job.id, Job.first_seen_run_id)
             for job_id, first_seen_run_id in session.execute(stmt):
                 seen.add(job_id)
@@ -120,10 +98,170 @@ def upsert_jobs(
     return new
 
 
+def _upsert_statement(
+    rows: list[dict[str, Any]], run_id: int, *, refresh_years: bool, keep_posted_at: bool
+) -> Insert:
+    """The one job upsert, used by upsert_jobs and upsert_job_batches. An existing job keeps its id, source
+    and first-seen run: "new" means first_seen_run_id is this run."""
+    stmt = pg_insert(Job).values(rows)
+    # Years and the description hash refresh only from listings that carried a description.
+    years = (
+        {
+            "min_yoe": stmt.excluded.min_yoe,
+            "max_yoe": stmt.excluded.max_yoe,
+            "description_hash": stmt.excluded.description_hash,
+            "visa_label": stmt.excluded.visa_label,
+        }
+        if refresh_years
+        # no description: the stored label (perhaps from a full posting) is kept
+        else {"visa_label": func.coalesce(Job.visa_label, stmt.excluded.visa_label)}
+    )
+    return stmt.on_conflict_do_update(
+        constraint="uq_job_company_id_source_job_id",
+        set_={
+            "title": stmt.excluded.title,
+            "location_raw": stmt.excluded.location_raw,
+            "country": stmt.excluded.country,
+            "city": stmt.excluded.city,
+            **years,
+            "url": stmt.excluded.url,
+            "workplace_type": stmt.excluded.workplace_type,
+            "pay_text": stmt.excluded.pay_text,
+            "secondary_locations": stmt.excluded.secondary_locations,
+            "visa_text": stmt.excluded.visa_text,
+            "salary_min": stmt.excluded.salary_min,
+            "salary_max": stmt.excluded.salary_max,
+            "salary_currency": stmt.excluded.salary_currency,
+            "posted_at": (
+                func.coalesce(Job.posted_at, stmt.excluded.posted_at)
+                if keep_posted_at
+                else func.coalesce(stmt.excluded.posted_at, Job.posted_at)
+            ),
+            "last_seen": func.now(),
+            "last_seen_run_id": run_id,
+            "missed_runs": 0,
+            "status": ACTIVE,
+        },
+    )
+
+
+@dataclass(frozen=True)
+class JobBatch:
+    """One source's fetched listing, to be stored together with others (upsert_job_batches)."""
+
+    source_id: int
+    company_id: int
+    jobs: Sequence[NormalizedJob]
+    complete: bool  # the full listing: see upsert_jobs
+    ok: bool  # the source answered: its failure count resets
+    raw_sample: Mapping[str, Any] | None = None
+
+
+def upsert_job_batches(
+    session: Session,
+    *,
+    run_id: int,
+    batches: Sequence[JobBatch],
+    crawled_at: datetime,
+    keep_posted_at: bool = False,
+) -> dict[int, set[int]]:
+    """upsert_jobs for several sources in a few statements, with their crawl state (raw_sample, first crawl
+    run, last_crawled_at, failure count). Returns source id -> ids of jobs first seen in this run.
+
+    Each company at most once: returned rows are matched to their batch by company, since an existing job
+    keeps the source that first listed it."""
+    by_company = {batch.company_id: batch for batch in batches}
+    if len(by_company) != len(batches):
+        raise ValueError("a company may appear only once in a group of batches")
+    rows: dict[bool, list[dict[str, Any]]] = {True: [], False: []}  # by: the listing had a description
+    for batch in batches:
+        unique = list({job.source_job_id: job for job in reversed(batch.jobs)}.values())[::-1]  # first wins
+        for job in unique:
+            rows[job.has_description].append(_row(job, batch.company_id, batch.source_id, run_id))
+    seen: dict[int, set[int]] = {batch.source_id: set() for batch in batches}
+    new: dict[int, set[int]] = {batch.source_id: set() for batch in batches}
+    for refresh_years, group in rows.items():
+        for start in range(0, len(group), _BATCH):
+            stmt = _upsert_statement(
+                group[start : start + _BATCH],
+                run_id,
+                refresh_years=refresh_years,
+                keep_posted_at=keep_posted_at,
+            ).returning(Job.id, Job.company_id, Job.first_seen_run_id)
+            for job_id, company_id, first_seen_run_id in session.execute(stmt):
+                source_id = by_company[company_id].source_id
+                seen[source_id].add(job_id)
+                if first_seen_run_id == run_id:
+                    new[source_id].add(job_id)
+    _count_missed(session, {b.source_id: seen[b.source_id] for b in batches if b.complete})
+    _record_crawls(session, run_id, batches, crawled_at)
+    return new
+
+
+def _count_missed(session: Session, seen: Mapping[int, set[int]]) -> None:
+    """missed_runs + 1 for active jobs missing from their source's full listing (an empty listing never
+    counts, as in upsert_jobs)."""
+    listed = {source_id: ids for source_id, ids in seen.items() if ids}
+    if not listed:
+        return
+    session.execute(
+        update(Job)
+        .where(
+            Job.source_id.in_(listed),
+            Job.status == ACTIVE,
+            Job.id.not_in(set().union(*listed.values())),
+        )
+        .values(missed_runs=Job.missed_runs + 1)
+    )
+
+
+def _record_crawls(session: Session, run_id: int, batches: Sequence[JobBatch], crawled_at: datetime) -> None:
+    """The sources' crawl state in one UPDATE (not one per source: each would be a round trip)."""
+    state = values(
+        column("id", Integer), column("ok", Boolean), column("sampled", Boolean), column("sample", JSONB)
+    ).data([(b.source_id, b.ok, b.raw_sample is not None, dict(b.raw_sample or {})) for b in batches])
+    crawl = state.alias("crawl")
+    session.execute(
+        update(Source)
+        .where(Source.id == crawl.c.id)
+        .values(
+            last_crawled_at=crawled_at,
+            failed_runs=case((crawl.c.ok, 0), else_=Source.failed_runs),
+            first_crawl_run_id=func.coalesce(Source.first_crawl_run_id, run_id),
+            raw_sample=case((crawl.c.sampled, crawl.c.sample), else_=Source.raw_sample),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
 def known_job_ids(session: Session, source_id: int) -> frozenset[str]:
     """Every stored job id of a source (any status): paged sources stop at a page of these."""
     rows = session.execute(select(Job.source_job_id).where(Job.source_id == source_id)).scalars()
     return frozenset(rows)
+
+
+def known_job_ids_by_source(session: Session, source_ids: Sequence[int]) -> dict[int, frozenset[str]]:
+    """known_job_ids for many sources in one query (every id asked for is a key)."""
+    known: dict[int, set[str]] = {source_id: set() for source_id in source_ids}
+    if known:
+        rows = session.execute(select(Job.source_id, Job.source_job_id).where(Job.source_id.in_(known)))
+        for source_id, job_id in rows:
+            known[source_id].add(job_id)
+    return {source_id: frozenset(ids) for source_id, ids in known.items()}
+
+
+def backfilled_by_source(session: Session, source_ids: Sequence[int]) -> dict[int, frozenset[str]]:
+    """backfilled_queries for many sources in one query."""
+    if not source_ids:
+        return {}
+    rows = session.execute(select(Source.id, Source.crawl_state).where(Source.id.in_(source_ids)))
+    return {r.id: frozenset(r.crawl_state.get("backfilled", [])) for r in rows}
+
+
+def company_ids_of(session: Session, source_ids: Sequence[int]) -> dict[int, int]:
+    """source id -> company id."""
+    rows = session.execute(select(Source.id, Source.company_id).where(Source.id.in_(source_ids)))
+    return {r.id: r.company_id for r in rows}
 
 
 def backfilled_queries(session: Session, source_id: int) -> frozenset[str]:
