@@ -108,7 +108,7 @@ Two workflows in `.github/workflows/`:
 `GMAIL_REFRESH_TOKEN`, `DIGEST_TO`; optional: `PROFILE_OVERRIDES_SAS_URL`, `HEALTHCHECK_URL`.
 
 **Variables** (same page, *Variables* tab; not secret): `RANK_MODEL`, `PROFILE_MODEL`; optional:
-`RANK_TOKEN_BUDGET`; and `JOBAGENT_ENABLED`.
+`RANK_TOKEN_BUDGET`, `SUGGEST_ENABLED`, `COMMANDS_ENABLED`; and `JOBAGENT_ENABLED`.
 
 **Switching it on.** Timer runs (the Logic App) do nothing until the variable `JOBAGENT_ENABLED` is
 `true`; setting it to `false` stops them. Set it only after the first digest has been checked by hand

@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     suggest_token_budget: int | None = None  # tokens per day for suggestions; default in pipeline/suggest.py
     suggest_enabled: bool | None = None  # scheduled runs make suggestions only when true (unset: off)
 
+    # Digest: show the reply-command hints only when true (unset: off, until replies are read)
+    commands_enabled: bool | None = None
+
     # CV
     cv_blob_sas_url: SecretStr | None = None
     profile_overrides_sas_url: SecretStr | None = None  # optional; private YAML next to the CV

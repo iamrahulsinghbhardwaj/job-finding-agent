@@ -106,7 +106,7 @@ def test_selects_ranked_tier1_high_and_medium(session: Session) -> None:
     assert digest is not None
     assert {s.name: s.count for s in digest.sections} == {INDIA: 1, EUROPE: 1}
     assert digest.job_ids == {ids[("acme", "1")], ids[("acme", "3")]}
-    assert digest.subject == "2 new: 1 India, 1 Europe"
+    assert digest.subject == "2 new: 2 Tier 1"
 
 
 def test_already_emailed_jobs_are_left_out(session: Session) -> None:

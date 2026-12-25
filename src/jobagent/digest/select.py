@@ -13,7 +13,11 @@ Startup lines also carry the visa label (pipeline/visa.py). Full lines show the 
 pay text, else the structured yearly salary (e.g. GBP 90000-150000 shows as "£90K", en dash, "£150K").
 Warnings (the YC directory or the YC job pages blocked 3 runs in a row) are shown above the sections.
 
-Every section follows one rule: all High jobs in full; the top MEDIUM_FULL Medium jobs in full;
+The startup companies (digest/startups.py) sit around the startup jobs: Hot signals before them, Take
+your shot after (HLD §8). Companies are numbered 1..N across both, for the reply commands; jobs are
+never numbered, they carry a code that is the same in every email (J<job id>).
+
+Every job section follows one rule: all High jobs in full; the top MEDIUM_FULL Medium jobs in full;
 every other Medium job as a compact row (score, company, title, city, link). Nothing is held back:
 everything in the digest counts as emailed once it is sent.
 
@@ -30,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from jobagent.db import repo
 from jobagent.db import yc_jobs as yc_store
+from jobagent.db.digest_items import COMPANY
 from jobagent.db.models import Company, Job, Ranking
 from jobagent.pipeline import filter_config as cfg
 from jobagent.pipeline.locations import parse_location
@@ -43,12 +48,9 @@ EUROPE = "Tier 1 — Europe"
 STARTUP_CAN = "Tier 1 Startups — Can apply"
 STARTUP_OUTREACH = "Tier 1 Startups — Outreach only"
 SECTIONS = (INDIA, EUROPE, STARTUP_CAN, STARTUP_OUTREACH)  # the order in the email
-SUBJECT_NAMES = {
-    INDIA: "India",
-    EUROPE: "Europe",
-    STARTUP_CAN: "Startups",
-    STARTUP_OUTREACH: "Startups (outreach)",
-}
+TIER_1_SECTIONS = (INDIA, EUROPE)
+HOT = "Hot signals"
+SHOTS = "Take your shot"
 T1 = "T1"
 T1_STARTUP = "T1_STARTUP"
 LOCATION_UNCLEAR = "Location unclear"
@@ -75,6 +77,11 @@ class DigestLine:
     tag: str | None = None  # startup lines without a country: "Remote (unspecified)" / "Location unclear"
 
     @property
+    def code(self) -> str:
+        """The job's code in every email and reply ("applied J482"): its id, the lowest of a merged line."""
+        return job_code(min(self.job_ids))
+
+    @property
     def duplicates(self) -> int:
         return len(self.job_ids) - 1
 
@@ -95,12 +102,87 @@ class Section:
         return self.full + self.compact
 
 
+def job_code(job_id: int) -> str:
+    return f"J{job_id}"
+
+
+@dataclass(frozen=True)
+class RoleNews:
+    """An open role behind a startup's signal: what I need to decide on it, and the posting."""
+
+    news: str  # "New role 2 days ago" / "First engineering role today"
+    title: str
+    location: str
+    visa: str
+    code: str  # the job's code, as on job lines
+    url: str | None  # from the job board; None: not a web link
+
+
+@dataclass(frozen=True)
+class CompanyLine:
+    """A startup under Hot signals or Take your shot. The texts are untrusted (YC, LLM): escaped."""
+
+    company_id: int
+    name: str
+    one_liner: str | None = None
+    team_size: int | None = None
+    yc_batch: str | None = None
+    signal: str | None = None  # other than roles, in plain words: "team 12 to 17"
+    news: tuple[RoleNews, ...] = ()  # the roles behind its signals, newest first
+    more_news: int = 0  # further such roles, not listed
+    why_you: str | None = None
+    angle: str | None = None
+    roles: int | None = None  # open roles that passed my filter; None: not shown (Hot signals)
+    yc_url: str | None = None
+    website: str | None = None
+
+    @property
+    def facts(self) -> str:
+        """ "12 people · YC W26 · 2 matching roles" """
+        size = "size unknown" if self.team_size is None else _plural(self.team_size, "person", "people")
+        parts = [size]
+        if self.yc_batch:
+            parts.append(f"YC {self.yc_batch}")
+        if self.roles is not None:
+            parts.append(_plural(self.roles, "matching role", "matching roles"))
+        return " · ".join(parts)
+
+
+def _plural(n: int, one: str, many: str) -> str:
+    return f"{n} {one if n == 1 else many}"
+
+
 @dataclass(frozen=True)
 class Digest:
     sections: list[Section]
     subject: str
     today: date
     warnings: tuple[str, ...] = ()  # shown above the sections (counts and hosts only)
+    hot: tuple[CompanyLine, ...] = ()
+    shots: tuple[CompanyLine, ...] = ()
+    footer: str | None = None  # private: the email only, never logged
+    commands: bool = False  # show the reply-command hints
+
+    @property
+    def numbered(self) -> tuple[tuple[int, CompanyLine], ...]:
+        """Every company with its number in this email: Hot signals, then Take your shot."""
+        return tuple(enumerate(self.hot + self.shots, 1))
+
+    @property
+    def items(self) -> list[tuple[int, str, int]]:
+        """(number, kind, company id): what digest_item records before sending."""
+        return [(n, COMPANY, line.company_id) for n, line in self.numbered]
+
+    @property
+    def blocks(self) -> list[tuple[str, Section | tuple[tuple[int, CompanyLine], ...]]]:
+        """What the email shows, in order: ("jobs", section) or (HOT / SHOTS, numbered companies)."""
+        hot, shots = self.numbered[: len(self.hot)], self.numbered[len(self.hot) :]
+        out: list[tuple[str, Section | tuple[tuple[int, CompanyLine], ...]]] = []
+        out += [("jobs", s) for s in self.sections if s.name in TIER_1_SECTIONS]
+        out += [(HOT, hot)] if hot else []
+        out += [("jobs", s) for s in self.sections if s.name not in TIER_1_SECTIONS]
+        out += [(SHOTS, shots)] if shots else []
+        return out
 
     @property
     def job_ids(self) -> frozenset[int]:
@@ -143,14 +225,41 @@ def emailed_job_ids(session: Session) -> frozenset[int]:
     return repo.held_job_ids(session)
 
 
-def select_digest(session: Session, effective_profile_hash: str, today: date) -> Digest | None:
-    """The next digest, or None when there is nothing new to send."""
+def select_digest(
+    session: Session,
+    effective_profile_hash: str,
+    today: date,
+    *,
+    warnings: tuple[str, ...] = (),
+    hot: Sequence[CompanyLine] = (),
+    shots: Sequence[CompanyLine] = (),
+    footer: str | None = None,
+    commands: bool = False,
+) -> Digest | None:
+    """The next digest, or None when there is nothing new to send (no job and no company)."""
     emailed = emailed_job_ids(session)
     rows = [r for r in _rows(session, effective_profile_hash) if r.job_id not in emailed]
-    return build_digest(rows, today, warnings=yc_store.warnings(session))
+    return build_digest(
+        rows,
+        today,
+        warnings=(*yc_store.warnings(session), *warnings),
+        hot=hot,
+        shots=shots,
+        footer=footer,
+        commands=commands,
+    )
 
 
-def build_digest(rows: Iterable[DigestRow], today: date, warnings: tuple[str, ...] = ()) -> Digest | None:
+def build_digest(
+    rows: Iterable[DigestRow],
+    today: date,
+    warnings: tuple[str, ...] = (),
+    *,
+    hot: Sequence[CompanyLine] = (),
+    shots: Sequence[CompanyLine] = (),
+    footer: str | None = None,
+    commands: bool = False,
+) -> Digest | None:
     """Pure: qualified rows -> sections, merged and ordered; None when empty."""
     by_section: dict[str, list[DigestRow]] = {name: [] for name in SECTIONS}
     for row in rows:
@@ -161,15 +270,25 @@ def build_digest(rows: Iterable[DigestRow], today: date, warnings: tuple[str, ..
         _section(name, items, today, stars=name == EUROPE) for name, items in by_section.items() if items
     ]
     sections = [s for s in sections if s.count]
-    if not sections:
+    companies = len(hot) + len(shots)
+    if not sections and not companies:
         return None
-    return Digest(sections, subject_for(sections), today, warnings)
+    subject = subject_for(sections, len(shots), len(hot))
+    return Digest(sections, subject, today, warnings, tuple(hot), tuple(shots), footer, commands)
 
 
-def subject_for(sections: Sequence[Section]) -> str:
-    """E.g. "9 new: 6 India, 3 Europe" (lines after merging; empty sections left out)."""
-    parts = [f"{s.count} {SUBJECT_NAMES.get(s.name, s.name)}" for s in sections if s.count]
-    return f"{sum(s.count for s in sections)} new: {', '.join(parts)}"
+def subject_for(sections: Sequence[Section], shots: int = 0, hot: int = 0) -> str:
+    """E.g. "9 new: 5 Tier 1, 4 Startup · 5 to reach out to · 3 startups with news" (lines after merging;
+    zeros left out). Only Take your shot is "to reach out to"; Hot signals are news."""
+    tier_1 = sum(s.count for s in sections if s.name in TIER_1_SECTIONS)
+    startup = sum(s.count for s in sections if s.name not in TIER_1_SECTIONS)
+    counts = [f"{n} {name}" for n, name in ((tier_1, "Tier 1"), (startup, "Startup")) if n]
+    parts = [f"{tier_1 + startup} new: {', '.join(counts)}"] if counts else []
+    if shots:
+        parts.append(f"{shots} to reach out to")
+    if hot:
+        parts.append(_plural(hot, "startup with news", "startups with news"))
+    return " · ".join(parts)
 
 
 def yoe_text(min_yoe: int | None, max_yoe: int | None) -> str:
@@ -270,7 +389,7 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
                 description_hash=r.description_hash or repo.description_hash(r.description_text),
                 title_only=not r.description_text,
                 tier=r.tier,
-                visa_label=r.visa_label or _visa_now(r.location_raw, r.description_text),
+                visa_label=r.visa_label or visa_now(r.location_raw, r.description_text),
                 pay_text=r.pay_text,
                 salary=_salary(r.salary_min, r.salary_max, r.salary_currency),
             )
@@ -278,7 +397,11 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
     return rows
 
 
-def _visa_now(location_raw: str, description: str | None) -> str:
+def place_name(city: str | None, country: str | None, location_raw: str) -> str:
+    return ", ".join(p for p in (city, country) if p) or location_raw[:60] or "Location n/a"
+
+
+def visa_now(location_raw: str, description: str | None) -> str:
     """The label of a row stored before visa labels existed (Brick 25), from its stored text."""
     location = parse_location(location_raw)
     return visa_label(
@@ -341,8 +464,7 @@ def _merge(rows: list[DigestRow]) -> list[list[DigestRow]]:
 
 def _line(group: list[DigestRow], today: date, stars: bool) -> DigestLine:
     best = max(group, key=lambda r: (r.score, -(r.job_id)))
-    place = ", ".join(p for p in (best.city, best.country) if p)
-    location = place or best.location_raw[:60] or "Location n/a"
+    location = place_name(best.city, best.country, best.location_raw)
     return DigestLine(
         job_ids=tuple(sorted(r.job_id for r in group)),
         score=best.score,

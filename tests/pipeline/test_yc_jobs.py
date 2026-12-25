@@ -202,8 +202,8 @@ async def test_job_page_for_a_new_filter_survivor(http: PoliteClient) -> None:
     assert jobs[FOUNDING].has_description
     assert jobs[FOUNDING].description_text.startswith("About Revion")
     assert founding.call_count == 1
-    assert swedish.call_count == 1  # "Founding Engineer (Swedish-speaking)" passes the startup filter too
-    assert fetched.details == 2
+    assert swedish.call_count == 0  # "Founding Engineer (Swedish-speaking)": a language I do not speak
+    assert fetched.details == 1
 
 
 @respx.mock

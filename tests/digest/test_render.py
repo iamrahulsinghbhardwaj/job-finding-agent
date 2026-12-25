@@ -66,7 +66,7 @@ def test_snapshot() -> None:
 
 def test_fixed_digest_shape() -> None:
     digest = fixed_digest()
-    assert digest.subject == "18 new: 16 India, 2 Europe"
+    assert digest.subject == "18 new: 18 Tier 1"
     india, europe = digest.sections
     assert (len(india.full), len(india.compact)) == (13, 3)  # 3 High + top 10 Medium; 3 compact
     assert len(europe.full) == 2
@@ -139,7 +139,7 @@ def test_plain_text_part_mirrors_the_lines() -> None:
     from jobagent.digest.render import render_text
 
     text = render_text(fixed_digest())
-    assert text.startswith("18 new: 16 India, 2 Europe\n")
+    assert text.startswith("18 new: 18 Tier 1\n")
     assert "91 High  Examplecorp - Software Engineer II" in text
     assert "    https://jobs.example.com/1" in text
     assert "[rule score]" in text
@@ -237,6 +237,6 @@ def test_warning_above_the_sections() -> None:
     digest = build_digest([row(1, 91)], TODAY, warnings=(warning,))
     assert digest is not None
     html, text = render_digest(digest), render_text(digest)
-    assert html.index(warning) < html.index("Tier 1")
+    assert html.index(warning) < html.index("Tier 1 — India")
     assert f"Warning: {warning}" in text.splitlines()[3]
     assert "Warning" not in render_text(fixed_digest())  # none by default

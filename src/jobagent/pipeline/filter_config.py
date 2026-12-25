@@ -84,6 +84,60 @@ EXCLUDED_WORDS: tuple[str, ...] = (
     "contract to hire",
 )
 
+# Student placements: dropped (all tiers) unless the title also says "senior", where the word is the
+# product ("Senior Gameplay Engineer, Co-op"). "student" and "placement" alone are not listed ("Student
+# Experience", "Ad Placement").
+STUDENT_WORDS: tuple[str, ...] = (
+    "co op",
+    "coop",
+    "working student",
+    "werkstudent",
+    "student placement",
+    "placement student",
+    "industrial placement",
+    "placement year",
+    "year in industry",
+    "apprentice",
+    "apprenticeship",
+    "trainee",
+)
+STUDENT_EXEMPT: tuple[str, ...] = ("senior",)
+
+# A title asking for one of these languages is dropped (all tiers; filter.needs_language): "French
+# Speaking", "German and English speaker", "fluent in Dutch", "bilingual engineer". Kept: English alone
+# or as an alternative ("English or French speaking"), and a language that describes the product, market
+# or team ("Japanese Speaker Recognition", "React Native (German market)").
+LANGUAGES: tuple[str, ...] = (
+    "arabic",
+    "cantonese",
+    "chinese",
+    "czech",
+    "danish",
+    "dutch",
+    "finnish",
+    "french",
+    "german",
+    "greek",
+    "hebrew",
+    "hungarian",
+    "indonesian",
+    "italian",
+    "japanese",
+    "korean",
+    "mandarin",
+    "norwegian",
+    "polish",
+    "portuguese",
+    "romanian",
+    "russian",
+    "spanish",
+    "swedish",
+    "thai",
+    "turkish",
+    "ukrainian",
+    "vietnamese",
+)
+
 # Hardware disciplines (Brick 26): a title with one of these is dropped (all tiers) unless it also says
 # "software" ("Software Engineer, Hardware Health" and "Software Engineer, Manufacturing Infrastructure"
 # stay). Firmware is embedded work, not the backend/ML roles this agent looks for.
@@ -106,6 +160,7 @@ EXCLUSION_ALLOWED: tuple[str, ...] = (
     "member of technical staff",
     "smart contract",
     "smart contracts",
+    "apprenticeship platform",
 )
 
 # --- experience (min_yoe from the posting; unknown passes, except for PLAIN_TITLES) -----------

@@ -172,15 +172,18 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
   (off); `--preview`, `--clear-unshown`; rubric: strong fit from the same domain OR the same kind of engineering
   problem; `evals.suggest_generality` (3 invented profiles x 16 companies, `--rubric old|new|both`); open-roles rule
   - SUGGEST_ENABLED stays false until my CV is updated and --score-all has run (build order step 7)
-- [ ] Brick 29 (step 1): digest sections Take your shot + Hot signals, job codes · Gate: none
+- [x] Brick 29 (step 1): digest sections Take your shot + Hot signals, job codes · Gate: none
   - One company numbering 1..N across both sections, written to `digest_item` before sending; jobs get a stable
     `J<job id>` code; command hints only when `COMMANDS_ENABLED`; Take your shot absent while `SUGGEST_ENABLED` is off
-  - Unreviewed companies + `confirm`: count them first; if none can appear before v2, move both to v2
+  - Unreviewed companies + `confirm`: 0 of 802 companies on 25 Dec 2026, and nothing can create one before VC
+    ingestion: moved to v2
+  - No migration: what was shown is read from `digest_item` of sent runs; a failed send shows everything again
   - Digest footer line (email only): "Matched against: <title> at <company> · <top 3 domains> · CV updated
     <date>", plus "check your CV" when the CV is over 90 days old
-  - Whole email under Gmail's ~100 KB clip limit with every section full
+  - Size: 62 full job lines + 10 companies = 72 KB; ~95 full lines fit under 100 KB. Over that, a note at the top
+    says Gmail may cut the email off (job lines have no cap)
 - [ ] Brick 30 (step 2): reply-command parser: `draft N`, `skip N reason`, `snooze N`, `sent N`, `replied N`
-  (`confirm N tier` only if Brick 29 built it) · Gate: none
+  (no `confirm`: moved to v2 by Brick 29) · Gate: none
   - From DIGEST_TO + DKIM only; N maps through the replied-to digest; each message applied once; turns on
     `COMMANDS_ENABLED`; "Commands applied / errors" block in the next digest
 - [ ] Step 7 (Rahul): update the CV, run `--score-all`, set `SUGGEST_ENABLED=true`
@@ -226,5 +229,7 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
 - [ ] Learned preference weights from replies
 - [ ] Tracker sheet export (Company + Outreach)
 - [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
+  - With it (the first source of unreviewed companies): the digest's Unreviewed companies section and the
+    `confirm N tier` reply command
 - [ ] News signals: funding round, launch (signal kinds `funding` / `launch` exist since Brick 20)
 - [ ] Public write-up + demo in README

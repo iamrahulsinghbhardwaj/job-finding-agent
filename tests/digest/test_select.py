@@ -193,11 +193,11 @@ def test_days_since() -> None:
 def test_subject_counts_lines_after_merging() -> None:
     rows = [row(i) for i in range(6)] + [row(10 + i, country="GB", city="London") for i in range(3)]
     rows.append(row(99, description_hash="hash-0", title="Software Engineer 0"))  # duplicate of row 0
-    assert build_digest(rows, TODAY).subject == "9 new: 6 India, 3 Europe"  # type: ignore[union-attr]
+    assert build_digest(rows, TODAY).subject == "9 new: 9 Tier 1"  # type: ignore[union-attr]
 
 
 def test_subject_leaves_out_empty_sections() -> None:
-    assert build_digest([row(1), row(2)], TODAY).subject == "2 new: 2 India"  # type: ignore[union-attr]
+    assert build_digest([row(1), row(2)], TODAY).subject == "2 new: 2 Tier 1"  # type: ignore[union-attr]
 
 
 def test_nothing_new_means_no_digest() -> None:
@@ -265,7 +265,7 @@ def test_section_order_and_subject_with_startups() -> None:
     digest = build_digest(rows, TODAY)
     assert digest is not None
     assert [s.name for s in digest.sections] == [INDIA, EUROPE, STARTUP_CAN, STARTUP_OUTREACH]
-    assert digest.subject == "5 new: 1 India, 1 Europe, 1 Startups, 2 Startups (outreach)"
+    assert digest.subject == "5 new: 2 Tier 1, 3 Startup"
 
 
 def test_startup_sections_follow_the_high_medium_rule() -> None:

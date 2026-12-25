@@ -5,7 +5,8 @@ The rules run in a fixed order and the first one that fails is the reason:
 1. location: ANY of the job's countries is in the tier's list (TIER_COUNTRIES). A bare "Remote"
    with no country fails for Tier 1 and Other (reason "remote_unspecified") and passes for Tier 1
    Startups, which have no location filter (reason "remote_unspecified": label it in the digest).
-2. excluded words (Staff, Principal, Manager, Director, VP, Head of, Intern, Contract, ...).
+2. excluded words (Staff, Principal, Manager, Director, VP, Head of, Intern, Co-op, Contract, ...) and
+   a required language other than English ("French Speaking").
 3. an engineering word (engineer, developer, member of technical staff).
 4. a title keyword, or SDE2 (canonical "Software Engineer" at a level in SDE2_LEVELS);
    Tier 1 Startups also accept "founding". Failing those, a plain title (PLAIN_TITLES:
@@ -24,55 +25,110 @@ Reasons are short codes, safe for public logs ("excluded:manager", "yoe_high", .
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from jobagent.core.models import Company, JobDetail, NormalizedJob, Tier
 from jobagent.pipeline import filter_config as cfg
-from jobagent.pipeline.normalize import source_key
+from jobagent.pipeline.locations import parse_location
+from jobagent.pipeline.normalize import clean_title, source_key
 
 OK = "ok"
 REMOTE_UNSPECIFIED = "remote_unspecified"
 UNKNOWN_LOCATION = "unknown_location"
 LOCATION = "location"
 NOT_ENGINEERING = "not_engineering"
+LANGUAGE_REQUIRED = "excluded:language"  # another language than English
 TITLE = "title"
 TITLE_YOE_UNKNOWN = "title_yoe_unknown"  # plain title, and no stated years to stand in for a level
 YOE_LOW = "yoe_low"
 YOE_HIGH = "yoe_high"
 
 _NON_WORD = re.compile(r"[^0-9a-z]+")
+_LANGUAGE = "(?:" + "|".join(cfg.LANGUAGES) + ")"
+# On words(). "speaking" / "speaker" followed by one of these is the product or market, not the candidate
+_SUBJECT = (
+    "recognition|verification|identification|diarization|separation|embeddings?|practice|"
+    "markets?|users?|customers?|regions?|countries|communities"
+)
+_ROLE = r"(?:(?:senior|founding|software|backend|frontend|full stack|platform|ai|ml) )*(?:engineer|developer)"
+_NEEDS_LANGUAGE = re.compile(
+    rf" {_LANGUAGE}(?: (?:and|or|english|{_LANGUAGE}))* (?:speaking|speakers?) (?!(?:{_SUBJECT}) )"
+    rf"| (?:fluent|speaks)(?: in)?(?: english)?(?: and)? {_LANGUAGE} "
+    rf"| {_LANGUAGE} (?:required|mandatory) "
+    rf"| bilingual (?:english )?(?:and )?{_LANGUAGE} "
+    rf"| {_LANGUAGE} (?:and )?(?:english )?bilingual "
+    rf"| bilingual {_ROLE} "
+)
+_ENGLISH_IS_ENOUGH = re.compile(rf" english or {_LANGUAGE} | {_LANGUAGE} or english ")
 
 
 def passes(job: NormalizedJob, company: Company) -> tuple[bool, str]:
     """(passed, reason). A passing job's reason is "ok", or "remote_unspecified" for a startup job."""
-    tier = company.tier
-    in_scope, location = _location(job, tier)
+    return _check(
+        company.tier,
+        countries=job.countries,
+        remote=job.remote,
+        title_canonical=job.title_canonical,
+        is_sde2=job.title_level is not None and job.title_level in sde2_levels(company),
+        years=(job.min_yoe, job.max_yoe),
+        prefiltered=is_prefiltered(job, company),
+    )
+
+
+def startup_job_passes(
+    *, title: str, location_raw: str, min_yoe: int | None, max_yoe: int | None
+) -> tuple[bool, str]:
+    """passes() for a stored Tier 1 Startups job (digest/startups), from its stored columns."""
+    canonical = clean_title(title)
+    location = parse_location(location_raw)
+    return _check(
+        Tier.T1_STARTUP,
+        countries=location.countries,
+        remote=location.remote,
+        title_canonical=canonical.canonical,
+        is_sde2=canonical.level is not None and canonical.level in cfg.SDE2_LEVELS,
+        years=(min_yoe, max_yoe),
+        prefiltered=False,  # only sources in companies.yaml can be
+    )
+
+
+def _check(
+    tier: Tier,
+    *,
+    countries: Sequence[str],
+    remote: bool,
+    title_canonical: str,
+    is_sde2: bool,
+    years: tuple[int | None, int | None],
+    prefiltered: bool,
+) -> tuple[bool, str]:
+    in_scope, location = _location(countries, remote, tier)
     if not in_scope:
         return False, location
 
-    title = words(job.title_canonical)
-    rejected = title_rejection(job.title_canonical)
+    title = words(title_canonical)
+    rejected = title_rejection(title_canonical)
     if rejected is not None:
         return False, rejected
-    if is_prefiltered(job, company):
+    if prefiltered:
         return True, location
     keywords = cfg.TITLE_KEYWORDS + (cfg.STARTUP_TITLE_KEYWORDS if tier is Tier.T1_STARTUP else ())
-    is_sde2 = job.title_level is not None and job.title_level in sde2_levels(company)
     if not is_sde2 and not any(_has(title, word) for word in keywords):
         if not any(_has(title, word) for word in cfg.PLAIN_TITLES):
             return False, TITLE
-        if job.min_yoe is None:
+        if years[0] is None:
             return False, TITLE_YOE_UNKNOWN
 
-    experience = _experience(job.min_yoe, job.max_yoe, tier)
+    experience = _experience(*years, tier)
     if experience != OK:
         return False, experience
     return True, location
 
 
 def title_rejection(title: str) -> str | None:
-    """Why a title is not an engineering role: "excluded:<word>" or NOT_ENGINEERING; None if it is one.
+    """Why a title is not an engineering role: "excluded:<word>", LANGUAGE_REQUIRED or
+    NOT_ENGINEERING; None if it is one.
     Title only (no location, level or years): pipeline/signals uses it for "an engineering role"."""
     title_words = words(title)
     allowed = title_words
@@ -81,6 +137,12 @@ def title_rejection(title: str) -> str | None:
     for word in cfg.EXCLUDED_WORDS:
         if _has(allowed, word):
             return f"excluded:{word}"
+    if not any(_has(title_words, word) for word in cfg.STUDENT_EXEMPT):
+        for word in cfg.STUDENT_WORDS:
+            if _has(allowed, word):
+                return f"excluded:{word}"
+    if needs_language(title_words):
+        return LANGUAGE_REQUIRED
     if not any(_has(title_words, word) for word in cfg.HARDWARE_EXEMPT):
         for word in cfg.HARDWARE_WORDS:
             if _has(title_words, word):
@@ -88,6 +150,11 @@ def title_rejection(title: str) -> str | None:
     if not any(_has(title_words, word) for word in cfg.ENGINEERING_WORDS):
         return NOT_ENGINEERING
     return None
+
+
+def needs_language(title_words: str) -> bool:
+    """The title (in words() form) asks for a language other than English."""
+    return bool(_NEEDS_LANGUAGE.search(title_words)) and not _ENGLISH_IS_ENOUGH.search(title_words)
 
 
 def can_apply(job: NormalizedJob) -> bool:
@@ -162,14 +229,14 @@ def _has(title_words: str, phrase: str) -> bool:
     return f" {phrase} " in title_words
 
 
-def _location(job: NormalizedJob, tier: Tier) -> tuple[bool, str]:
+def _location(countries: Sequence[str], remote: bool, tier: Tier) -> tuple[bool, str]:
     allowed = cfg.TIER_COUNTRIES[tier]
-    if not job.countries:
+    if not countries:
         # Bare "Remote" (no country): dropped and counted for T1/Other, a labelled pass for startups.
-        if job.remote:
+        if remote:
             return allowed is None, REMOTE_UNSPECIFIED
         return (True, OK) if allowed is None else (False, UNKNOWN_LOCATION)
-    if allowed is None or any(country in allowed for country in job.countries):
+    if allowed is None or any(country in allowed for country in countries):
         return True, OK
     return False, LOCATION
 

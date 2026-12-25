@@ -9,9 +9,12 @@ from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from jobagent.digest.select import Digest, DigestLine
+from jobagent.digest.select import CompanyLine, Digest, DigestLine, RoleNews, Section
 
 OUT_PATH = Path("out/digest.html")  # gitignored
+CLIP_BYTES = 100 * 1024  # Gmail hides the rest of an email over about 102 KB
+CLIP_NOTE = 'This email is long: Gmail may cut it off. Tap "View entire message" at the end to see it all.'
+COMMAND_HINT = "Reply: draft N / skip N reason / snooze N"
 BADGE_COLORS = {"High": "#15803d", "Medium": "#b45309", "Low": "#71717a"}
 
 _ENV = Environment(
@@ -52,36 +55,81 @@ def render_text(digest: Digest) -> str:
     out += [f"Warning: {warning}" for warning in digest.warnings]
     if digest.warnings:
         out.append("")
-    for section in digest.sections:
-        out += [f"{section.name} ({section.count})", "=" * len(section.name)]
-        for line in section.full:
-            tags = _tags(line)
-            star = "* " if line.star else ""
-            out += [
-                f"{line.score} {line.fit}{tags}  {star}{line.company} - {line.title}",
-                f"    {place_text(line)} | {line.yoe}{f' | {line.pay}' if line.pay else ''}"
-                f" | {days_text(line.days_posted)}",
-                f"    {line.reason}",
-                f"    {line.url}",
-                "",
-            ]
-        if section.compact:
-            out.append(f"More Medium matches ({len(section.compact)}):")
-            out += [
-                f"  {line.score}{_tags(line)}  {'* ' if line.star else ''}"
-                f"{line.company} - {line.title} | {place_text(line)} | {line.url}"
-                for line in section.compact
-            ]
-            out.append("")
+    for name, block in digest.blocks:
+        if isinstance(block, Section):
+            out += _section_text(block)
+            continue
+        out += [f"{name} ({len(block)})", "=" * len(name)]
+        if digest.commands:
+            out.append(COMMAND_HINT)
+        for number, company in block:
+            out += _company_text(number, company)
     if any(s.stars for s in digest.sections):
         out.append("* company with a US transfer path")
-    out.append("Scores: 75+ High, 50-74 Medium. Links come from the job boards.")
+    if digest.sections:
+        out.append("Scores: 75+ High, 50-74 Medium. Links come from the job boards.")
+    if digest.footer:
+        out.append(digest.footer)
     return "\n".join(out) + "\n"
 
 
+def _section_text(section: Section) -> list[str]:
+    out = [f"{section.name} ({section.count})", "=" * len(section.name)]
+    for line in section.full:
+        star = "* " if line.star else ""
+        out += [
+            f"{line.score} {line.fit}{_tags(line)}  {star}{line.company} - {line.title}",
+            f"    {place_text(line)} | {line.yoe}{f' | {line.pay}' if line.pay else ''}"
+            f" | {days_text(line.days_posted)} | {line.code}",
+            f"    {line.reason}",
+            f"    {line.url}",
+            "",
+        ]
+    if section.compact:
+        out.append(f"More Medium matches ({len(section.compact)}):")
+        out += [
+            f"  {line.score}{_tags(line)}  {'* ' if line.star else ''}"
+            f"{line.company} - {line.title} | {place_text(line)} | {line.code} | {line.url}"
+            for line in section.compact
+        ]
+        out.append("")
+    return out
+
+
+def _company_text(number: int, line: CompanyLine) -> list[str]:
+    links = [f"{name}: {url}" for name, url in (("YC", line.yc_url), ("Website", line.website)) if url]
+    parts = [
+        line.facts,
+        line.one_liner,
+        *(_news_text(role) for role in line.news),
+        f"+{line.more_news} more" if line.more_news else None,
+        line.signal and f"Signal: {line.signal}",
+        line.why_you and f"Why you: {line.why_you}",
+        line.angle and f"Angle: {line.angle}",
+        " | ".join(links),
+    ]
+    return [f"{number}. {line.name}", *(f"    {part}" for part in parts if part), ""]
+
+
+def _news_text(role: RoleNews) -> str:
+    link = f" | Link: {role.url}" if role.url else ""
+    return f"{role.news}: {role.title} | {role.location} | Visa: {role.visa} | {role.code}{link}"
+
+
 def render_digest(digest: Digest) -> str:
-    template = _ENV.get_template("digest.html.j2")
-    return template.render(digest=digest, badge_color=badge_color, days_text=days_text)
+    """The HTML part; over CLIP_BYTES it says at the top that Gmail may cut it off."""
+    html = _render_html(digest, clip_note=None)
+    return html if len(html.encode()) <= CLIP_BYTES else _render_html(digest, clip_note=CLIP_NOTE)
+
+
+def _render_html(digest: Digest, *, clip_note: str | None) -> str:
+    return _ENV.get_template("digest.html.j2").render(
+        digest=digest,
+        badge_color=badge_color,
+        days_text=days_text,
+        clip_note=clip_note,
+        command_hint=COMMAND_HINT if digest.commands else None,
+    )
 
 
 def write_digest(digest: Digest, path: Path = OUT_PATH) -> Path:

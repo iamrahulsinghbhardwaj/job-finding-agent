@@ -92,11 +92,19 @@ class ProfileSync:
     overridden: tuple[str, ...]
     effective_hash: str  # effective_profile_hash(version, overrides): stored on every Ranking row
     suggestion_weights: SuggestionWeights | None = None  # from the overrides file (pipeline/suggest)
+    cv_updated: datetime | None = None  # when the CV file last changed (digest footer); None: unknown
 
 
-async def load_cv_text(http: PoliteClient, url: str) -> str:
-    """Download the CV PDF and return its text. Never log the result."""
-    return extract_text(await http.get_bytes(url))
+@dataclass(frozen=True)
+class CvFile:
+    text: str
+    updated: datetime | None  # the file's Last-Modified: when it was uploaded
+
+
+async def load_cv(http: PoliteClient, url: str) -> CvFile:
+    """Download the CV PDF: its text and when the file last changed. Never log the result."""
+    file = await http.get_file(url)
+    return CvFile(extract_text(file.content), file.last_modified)
 
 
 def extract_text(pdf: bytes) -> str:
@@ -177,15 +185,15 @@ async def ensure_profile(
     The overrides are read every run and are not part of the key: editing them costs no LLM call.
     """
     overrides = await load_overrides(http, overrides_url) if overrides_url else None
-    text = await load_cv_text(http, cv_url)
-    key = profile_key(text, model, PROFILE_PROMPT_VERSION)
+    cv = await load_cv(http, cv_url)
+    key = profile_key(cv.text, model, PROFILE_PROMPT_VERSION)
     latest = repo.latest_cv_profile(session)
     if latest is not None and latest.hash == key:
         extracted = _extracted(latest.id, latest.profile_json)
         version, rebuilt, call = latest.id, False, None
         log.info("profile unchanged (v%d)", version)
     else:
-        extracted, call = await build_profile(client, model=model, cv_text=text, ledger=ledger)
+        extracted, call = await build_profile(client, model=model, cv_text=cv.text, ledger=ledger)
         version = repo.add_cv_profile(session, key=key, model=model, profile_json=extracted.model_dump())
         rebuilt = True
         log.info("profile rebuilt (v%d)", version)
@@ -193,7 +201,7 @@ async def ensure_profile(
     log.info("profile overrides: %s", overridden_text(overridden))  # field names only
     effective_hash = effective_profile_hash(version, overrides)
     weights = overrides.suggestion_weights if overrides else None
-    return ProfileSync(version, rebuilt, call, profile, overridden, effective_hash, weights)
+    return ProfileSync(version, rebuilt, call, profile, overridden, effective_hash, weights, cv.updated)
 
 
 def get_profile(
