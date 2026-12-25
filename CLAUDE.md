@@ -56,8 +56,11 @@ uv sync · uv run pytest · uv run ruff check --fix . · uv run ruff format . ·
 - Tools that print job details (local debugging, evals.label) refuse to run in CI.
 
 ## Workflow
-- Plan first; build only after I approve. One brick = one branch (Phase 2 on).
-- Show me the diff before committing. I commit and push myself; you stage and give me the commands.
+- One brick = one branch. Specs: docs/bricks/brick-<N>.md, numbered as in TODO.md.
+- `/brick <N>` is my approval to plan and build that brick. It stops for the cases in its "Stop and ask" list, and
+  waits for my yes on the plan when the spec says `Gate: plan`.
+- For anything else: plan first; build only after I approve.
+- You stage; I commit, push, open the PR and merge. Show me the report and the commands.
 - Never print .env values; never ask me to paste secrets into chat.
 
 ## Agents

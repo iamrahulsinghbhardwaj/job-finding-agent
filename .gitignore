@@ -31,3 +31,7 @@ out/
 
 # Downloaded caches (tiktoken token table)
 .cache/
+
+# Claude Code: working notes and personal settings
+.brick/
+.claude/settings.local.json
