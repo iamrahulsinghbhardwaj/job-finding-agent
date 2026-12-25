@@ -62,20 +62,25 @@ def set_batch(session: Session, company_id: int, batch: str) -> None:
     session.execute(update(Company).where(Company.id == company_id).values(yc_batch=batch))
 
 
-def test_new_batch_for_the_two_newest_batches_once_started_dated_by_start(session: Session) -> None:
-    for slug, batch in (("w27", "W27"), ("f26", "F26"), ("s26", "S26"), ("none", "")):
-        set_batch(session, startup(session, slug), batch)
+def test_new_batch_with_companies_of_future_batches(session: Session) -> None:
+    """The live shape of December 2026: YC already lists companies of three batches to come."""
+    for batch in ("X26", "S26", "F26", "W27", "X27", "S27", ""):
+        set_batch(session, startup(session, f"co-{batch.lower()}"), batch)
 
-    report = detect(session, NOW)
+    report = detect(session, datetime(2026, 12, 31, 12, 23, tzinfo=UTC))
 
-    # W27 (Jan 2027) is the newest but has not started; F26 is the one before it; S26 is too old
-    assert signals(session) == [("new_batch", "F26", "F26")]
-    occurred = session.execute(select(Signal.occurred_at)).scalar_one()
-    assert occurred == datetime(2026, 10, 1, tzinfo=UTC)  # the batch's start
-    assert report.added == {"new_batch": 1}
-    # W27 starts: now it fires too, dated 1 Jan
-    detect(session, datetime(2027, 1, 2, tzinfo=UTC))
-    assert [k for _, k, _ in signals(session)] == ["F26", "W27"]
+    assert sorted(key for _, key, _ in signals(session)) == ["F26", "S26"]
+    assert report.added == {"new_batch": 2}
+
+    new_year = datetime(2027, 1, 1, 1, 20, tzinfo=UTC)
+    assert detect(session, new_year).added == {"new_batch": 1}  # W27 starts; F26 is not stored again
+    assert detect(session, new_year + timedelta(hours=11)).added == {}
+    rows = session.execute(select(Signal.dedupe_key, Signal.occurred_at)).all()
+    assert {r.dedupe_key: r.occurred_at for r in rows} == {  # dated by the batch's start
+        "S26": datetime(2026, 7, 1, tzinfo=UTC),
+        "F26": datetime(2026, 10, 1, tzinfo=UTC),
+        "W27": datetime(2027, 1, 1, tzinfo=UTC),
+    }
 
 
 # --- first_eng_post and new_role ------------------------------------------------------------------------

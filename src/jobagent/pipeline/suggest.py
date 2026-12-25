@@ -153,9 +153,12 @@ def openness_part(jobs: Sequence[OpenJob], regions: Sequence[str]) -> float:
     """1.0 when any opening is open to me; else 0.6 when YC lists India or a remote region; else 0."""
     if any(job_open_to_me(j) for j in jobs):
         return 1.0
-    if any(r.strip().lower() == "india" or "remote" in r.lower() for r in regions):
-        return 0.6
-    return 0.0
+    return 0.6 if open_region(regions) else 0.0
+
+
+def open_region(regions: Sequence[str]) -> bool:
+    """YC lists India or a remote region."""
+    return any(r.strip().lower() == "india" or "remote" in r.lower() for r in regions)
 
 
 def roles_part(jobs: Sequence[OpenJob]) -> float:
@@ -300,7 +303,7 @@ def company_message(item: ShortlistItem) -> str:
         f"Name: {_untag(c.name)}",
         f"Niche: {_untag(c.niche or '') or 'not stated'}",
         f"One-liner: {_untag((c.one_liner or '')[:ONE_LINER_MAX_CHARS]).strip() or 'not stated'}",
-        f"Team size: {c.team_size if c.team_size is not None else 'unknown'}",
+        f"Team size: {c.team_size or 'unknown'}",
         f"YC batch: {_untag(c.yc_batch or '') or 'none'}",
         "Open engineering roles matching the candidate's filter:",
         *(roles or ["- none listed"]),

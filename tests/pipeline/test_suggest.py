@@ -496,3 +496,10 @@ def test_a_clear_no_needs_every_opening_to_say_no_sponsorship() -> None:
     assert not suggest.clear_no([no, job(country="US", visa="Unknown")], ())  # one unknown job: kept
     assert not suggest.clear_no([no], ("India",))  # YC lists India: openness 0.6, kept
     assert not suggest.clear_no([job(country="DE", visa="No sponsorship")], ())  # a Europe hub: open
+
+
+@pytest.mark.parametrize(("size", "text"), [(0, "unknown"), (None, "unknown"), (4, "4")])
+def test_the_prompt_never_says_a_team_of_zero(size: int | None, text: str) -> None:
+    """why_you and angle go into the email: a 0 in the prompt could come back as "0 people"."""
+    found = ShortlistItem(company(team_size=size), RuleParts(0.5, 0.5, 0.5, 0.5), (), ())
+    assert f"Team size: {text}\n" in suggest.company_message(found)

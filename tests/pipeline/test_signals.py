@@ -1,6 +1,7 @@
 """pipeline/signals rules without a database: growth, latest batches, engineering titles, the report."""
 
 from collections import Counter
+from datetime import date
 
 import pytest
 
@@ -26,11 +27,19 @@ def test_team_growth_needs_20_percent_and_3_people(before: int, now: int, fires:
     assert grew(before, now) is fires
 
 
-def test_latest_batches_are_the_two_newest_by_start() -> None:
-    codes = {"S26", "F26", "W27", "S23", "X25", "Unspecified"}
-    assert [b.code for b in latest_batches(codes)] == ["W27", "F26"]
-    assert [b.code for b in latest_batches({"S24"})] == ["S24"]
-    assert latest_batches(set()) == []
+@pytest.mark.parametrize(
+    ("today", "latest"),
+    [(date(2026, 12, 31), ["F26", "S26"]), (date(2027, 1, 1), ["W27", "F26"])],
+)
+def test_latest_batches_are_the_two_newest_that_have_started(today: date, latest: list[str]) -> None:
+    codes = {"S26", "F26", "W27", "X27", "S27", "S23", "X25", "Unspecified"}  # three future batches in 2026
+    assert [b.code for b in latest_batches(codes, today)] == latest
+
+
+def test_latest_batches_with_fewer_than_two() -> None:
+    today = date(2026, 12, 31)
+    assert [b.code for b in latest_batches({"S24", "W27"}, today)] == ["S24"]
+    assert latest_batches({"W27"}, today) == latest_batches(set(), today) == []
 
 
 @pytest.mark.parametrize(

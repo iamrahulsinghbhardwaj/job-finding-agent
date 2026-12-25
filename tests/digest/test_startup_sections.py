@@ -286,10 +286,24 @@ def test_a_company_with_nothing_but_a_name_renders() -> None:
     assert digest is not None
     html, text = render_digest(digest), render_text(digest)
     for body in (html, text):
-        assert "size unknown" in body
+        assert "size unknown" not in body
+        assert "people" not in body
         assert "0 matching roles" in body
         assert "None" not in body
         assert "Why you" not in body
+
+
+@pytest.mark.parametrize(
+    ("size", "facts"), [(0, "YC W27"), (None, "YC W27"), (1, "1 person · YC W27"), (2, "2 people · YC W27")]
+)
+def test_a_size_of_zero_or_unknown_is_not_shown(size: int | None, facts: str) -> None:
+    line = CompanyLine(company_id=1, name="Bare", team_size=size, yc_batch="W27")
+    assert line.facts == facts
+    digest = build_digest([], TODAY, hot=[line], shots=[replace(line, company_id=2)])
+    assert digest is not None
+    for body in (render_digest(digest), render_text(digest)):
+        assert "0 people" not in body
+        assert "size unknown" not in body
 
 
 @pytest.mark.parametrize(

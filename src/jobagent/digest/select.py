@@ -138,9 +138,8 @@ class CompanyLine:
 
     @property
     def facts(self) -> str:
-        """ "12 people · YC W26 · 2 matching roles" """
-        size = "size unknown" if self.team_size is None else _plural(self.team_size, "person", "people")
-        parts = [size]
+        """ "12 people · YC W26 · 2 matching roles"; a size of 0 (YC's blank) or unknown is left out."""
+        parts = [_plural(self.team_size, "person", "people")] if self.team_size else []
         if self.yc_batch:
             parts.append(f"YC {self.yc_batch}")
         if self.roles is not None:
