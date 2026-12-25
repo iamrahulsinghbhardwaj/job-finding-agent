@@ -94,6 +94,14 @@ Design: [docs/HLD.md](docs/HLD.md)
   06:47 or 17:47 IST, 0 duplicates across 15 sent digests
 - [ ] Renew the GitHub dispatch token before expiry (Dec 2027)
 
+## Build order (Phases 2–4)
+
+Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers never change; build in step order.
+`Gate: plan` = Rahul approves the plan before building.
+
+29 → 30 → 43 → 39 → evening-run speed-up (before step 5) → 33 → 40 → (Rahul: CV, `--score-all`, suggestions on) →
+31 → 32 (**Phase 2 gate**) → 41 → 34 → 35 → 36 → 37 → 38 (**Phase 3 gate**) → 42 (optional)
+
 ## Phase 2 · Startups (weeks 4–5)
 
 - [x] Migrations: Signal, Outreach, Command, Digest item; company startup fields (Brick 20)
@@ -163,31 +171,52 @@ Design: [docs/HLD.md](docs/HLD.md)
   no only for US jobs (`python -m jobagent.jobs.visa --relabel`); `extra_domains` override; `SUGGEST_ENABLED`
   (off); `--preview`, `--clear-unshown`; rubric: strong fit from the same domain OR the same kind of engineering
   problem; `evals.suggest_generality` (3 invented profiles x 16 companies, `--rubric old|new|both`); open-roles rule
-  - Brick 29 sets `SUGGEST_ENABLED=true` once the digest shows suggestions
-- [ ] Brick 29: digest sections: Hot signals, Take your shot, Unreviewed companies with confirm hints
+  - SUGGEST_ENABLED stays false until my CV is updated and --score-all has run (build order step 7)
+- [ ] Brick 29 (step 1): digest sections Take your shot + Hot signals, job codes · Gate: none
+  - One company numbering 1..N across both sections, written to `digest_item` before sending; jobs get a stable
+    `J<job id>` code; command hints only when `COMMANDS_ENABLED`; Take your shot absent while `SUGGEST_ENABLED` is off
+  - Unreviewed companies + `confirm`: count them first; if none can appear before v2, move both to v2
   - Digest footer line (email only): "Matched against: <title> at <company> · <top 3 domains> · CV updated
     <date>", plus "check your CV" when the CV is over 90 days old
-- [ ] Brick 30: reply-command parser: `draft N`, `skip N reason`, `snooze N`, `confirm N tier`
-- [ ] Brick 31: research agent: brief + Gmail draft (10-step limit, public contacts only, never sends)
-- [ ] Brick 32: cold-email drafts + outreach tracker: drafted → sent → followed_up → replied; 5 drafts/day cap
-  - One follow-up after 7 days; auto-close `followed_up` rows with no reply after 14 days (starts the 60-day
-    cool-off)
-  - Outreach tracker digest section, and a "Commands applied" block
+  - Whole email under Gmail's ~100 KB clip limit with every section full
+- [ ] Brick 30 (step 2): reply-command parser: `draft N`, `skip N reason`, `snooze N`, `sent N`, `replied N`
+  (`confirm N tier` only if Brick 29 built it) · Gate: none
+  - From DIGEST_TO + DKIM only; N maps through the replied-to digest; each message applied once; turns on
+    `COMMANDS_ENABLED`; "Commands applied / errors" block in the next digest
+- [ ] Step 7 (Rahul): update the CV, run `--score-all`, set `SUGGEST_ENABLED=true`
+- [ ] Brick 31 (step 8): research agent: brief with sources the agent really read (`agents/loop.py`, 10 steps,
+  public contacts only, checked in code); triggered by `draft N`, 5 a day · Gate: plan
+- [ ] Brick 32 (step 9): cold-email drafts + outreach tracker: draft-only personal Gmail (`gmail.compose`, no send
+  call), 5 drafts/day cap · Gate: plan
+  - suggested → drafted → sent → followed_up → closed, replied from sent or followed_up; one follow-up after 7 days;
+    auto-close 14 days later with no reply (starts the 60-day cool-off)
+  - Outreach tracker digest section; brief and sources never in the draft body
 - [ ] **Gate:** first cold email sent from an agent draft
 
 ## Phase 3 · Agents + hardening (weeks 6–8)
 
-- [ ] Discovery / self-heal agent: tool loop, 15-step limit, `validate_feed` before any config goes live
-- [ ] Health checks: job count vs 7-day average, response schema hash
-- [ ] Google adapter (embedded JSON, 1,000-result cap per query)
-- [ ] Apple adapter
-- [ ] Uber adapter (endpoint found by the discovery agent)
-- [ ] Meta via job-alert emails parsed from Gmail (the `email_alert` source from Brick 21; Meta needs its own parser)
-- [ ] Workday adapter
-- [ ] Run-failure alert email; schedule-paused alert
-- [ ] Cost per run logged
+- [ ] Evening-run speed-up (before step 5): evening runs take 16-17 of 20 minutes: find the slow step, fix it, and
+  show per-step times in the run summary
+- [ ] Brick 33 (step 5): Google adapter (embedded JSON; split queries under the 1,000-result cap) · Gate: plan
+- [ ] Brick 34 (step 11): Meta via job-alert emails (the `email_alert` source from Brick 21; Meta parser only) · Gate: none
+- [ ] Brick 35 (step 12): Uber and Apple adapters (job-alert emails considered first) · Gate: plan
+- [ ] Brick 36 (step 13): source health checks: job count vs 7-day average, schema hash, digest warning box · Gate: none
+- [ ] Cost per run logged (Brick 36: check `Run.cost_usd`, add a month-to-date line to the summary)
   - Per call done: `core/llm.py` (tokens, cached, latency, cost; prices in `core/llm_prices.py`); `LlmLedger` to total into `Run.cost_usd`
+- [ ] Brick 37 (step 14): Workday adapter (Rahul names 3–5 companies first) · Gate: plan
+- [ ] Brick 38 (step 15): self-repair agent: 15-step limit, `validate_feed` before any config goes live · Gate: plan
 - [ ] **Gate:** one broken source repaired automatically
+
+## Phase 4 · Tracker
+
+- [ ] Brick 43 (step 3): backups and storage warning: nightly `pg_dump` to Blob, backup before migrations, weekly
+  restore test, size warnings · Gate: plan
+- [ ] Brick 39 (step 4): applications and rounds in the database; delete-proof history; job reply commands
+  (`applied J482` …); CSV import · Gate: plan
+- [ ] Brick 40 (step 6): tracker UI, first version (FastAPI + HTMX on App Service F1, Entra sign-in; design
+  `docs/design/tracker-sample.html`) · Gate: plan
+- [ ] Brick 41 (step 10): follow-ups, Monday weekly summary, Outreach and Results screens · Gate: none
+- [ ] Brick 42 (step 16, optional): status suggestions from forwarded emails, only after a month of UI use · Gate: plan
 
 ## v2
 

@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git fetch origin)",
+      "Bash(git switch -c *)",
+      "Bash(git add *)",
+      "Bash(uv run pytest *)",
+      "Bash(CI=true uv run pytest *)",
+      "Bash(uv run ruff *)",
+      "Bash(uv run pyright *)",
+      "Bash(uv run pre-commit run *)",
+      "Edit(/.brick/**)"
+    ],
+    "ask": [
+      "Bash(uv add *)",
+      "Bash(uv run python -m jobagent.jobs.run *)",
+      "Edit(/CLAUDE.md)",
+      "Edit(/companies.yaml)",
+      "Edit(/.claude/**)",
+      "Edit(/.github/**)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./token.json)",
+      "Read(./credentials.json)",
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git reset --hard *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh workflow run *)",
+      "Bash(gh secret *)",
+      "Bash(uv run alembic upgrade *)",
+      "Bash(uv run alembic downgrade *)"
+    ]
+  }
+}

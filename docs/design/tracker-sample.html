@@ -1,0 +1,401 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Application tracker</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;background:#EEF2F5}
+a{color:#1B56A8}a:hover{color:#123C78}
+button,input,select{font-family:inherit}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #7FB0F0;outline-offset:2px}
+.card:hover{border-color:#1B56A8 !important}
+.hist tbody tr:last-child td,.hist tbody tr:last-child th{border-bottom:0 !important}
+</style>
+</helmet>
+<div style="min-height: 100vh; box-sizing: border-box; background: #EEF2F5; color: #14212B; font-family: 'IBM Plex Sans', system-ui, sans-serif; font-size: 15px; line-height: 1.45">
+<header style="background: #FFFFFF; border-bottom: 1px solid #D5DDE4">
+<div style="max-width: 1240px; margin: 0 auto; padding: 12px 24px; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px">
+<div style="font-size: 18px; font-weight: 700">My applications</div>
+<nav aria-label="Main" style="display: flex; flex-wrap: wrap; gap: 4px; flex-grow: 1">
+<sc-for list="{{nav}}" as="n" hint-placeholder-count="3">
+<button onClick="{{n.go}}" style="min-height: 44px; padding: 0 16px; border: 0; border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer; background: {{n.bg}}; color: {{n.fg}}">{{n.label}}</button>
+</sc-for>
+</nav>
+<div style="font-size: 13px; color: #51616E">Sample data, all companies invented</div>
+</div>
+</header>
+<main style="max-width: 1240px; margin: 0 auto; padding: 28px 24px 48px; box-sizing: border-box">
+
+<sc-if value="{{isNew}}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-direction: column; gap: 24px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 12px 24px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700">New jobs from your emails</h1>
+<p style="margin: 0; color: #51616E">Apply opens the company's own page in a new tab. In this sample, only the question that follows is shown.</p>
+</div>
+<div role="status" style="min-height: 44px; display: flex; align-items: center; gap: 12px">
+<sc-if value="{{hasUndo}}" hint-placeholder-val="{{ false }}">
+<span>{{undoText}}</span>
+<button onClick="{{undo}}" style="min-height: 44px; padding: 0 4px; border: 0; background: none; color: #1B56A8; font-size: 15px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer">Undo</button>
+</sc-if>
+</div>
+</div>
+<sc-for list="{{mails}}" as="m" hint-placeholder-count="2">
+<section style="display: flex; flex-direction: column; gap: 10px">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">{{m.name}}</h2>
+<div style="background: #FFFFFF; border: 1px solid #D5DDE4; border-radius: 10px; padding: 0 20px">
+<sc-for list="{{m.jobs}}" as="n" hint-placeholder-count="3">
+<article style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding: 16px 0; border-top: {{n.line}}">
+<div style="flex: 1 1 380px; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+<div style="display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px"><h3 style="margin: 0; font-size: 16px; font-weight: 700">{{n.company}}</h3><span style="font-size: 13px; font-weight: 600; color: {{n.bandColor}}">{{n.band}}</span></div>
+<span>{{n.role}}, {{n.loc}}</span>
+<span style="font-size: 14px; color: #51616E">{{n.why}}</span>
+</div>
+<sc-if value="{{n.fresh}}" hint-placeholder-val="{{ true }}">
+<div style="display: flex; flex-wrap: wrap; gap: 8px">
+<button onClick="{{n.apply}}" style="height: 44px; padding: 0 16px; border: 1px solid #1B56A8; border-radius: 8px; background: #1B56A8; color: #FFFFFF; font-size: 14px; font-weight: 600; cursor: pointer">Apply</button>
+<button onClick="{{n.save}}" style="height: 44px; padding: 0 16px; border: 1px solid #8997A3; border-radius: 8px; background: #FFFFFF; color: #14212B; font-size: 14px; font-weight: 600; cursor: pointer">Save for later</button>
+<button onClick="{{n.applied}}" style="height: 44px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: #3D4D59; font-size: 14px; font-weight: 600; cursor: pointer">Already applied</button>
+<button onClick="{{n.skip}}" style="height: 44px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: #3D4D59; font-size: 14px; font-weight: 600; cursor: pointer">Not interested</button>
+</div>
+</sc-if>
+<sc-if value="{{n.opened}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<span style="font-weight: 600">Did you finish applying?</span>
+<button onClick="{{n.applied}}" style="height: 44px; padding: 0 16px; border: 1px solid #1B56A8; border-radius: 8px; background: #1B56A8; color: #FFFFFF; font-size: 14px; font-weight: 600; cursor: pointer">Yes, applied</button>
+<button onClick="{{n.notYet}}" style="height: 44px; padding: 0 16px; border: 1px solid #8997A3; border-radius: 8px; background: #FFFFFF; color: #14212B; font-size: 14px; font-weight: 600; cursor: pointer">Not yet</button>
+</div>
+</sc-if>
+</article>
+</sc-for>
+</div>
+</section>
+</sc-for>
+<sc-if value="{{allDone}}" hint-placeholder-val="{{ false }}">
+<p style="margin: 0; font-size: 17px">You've gone through every new job. The next email comes at 06:47.</p>
+</sc-if>
+</div>
+</sc-if>
+
+<sc-if value="{{isBoard}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 24px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700">In progress</h1>
+<p style="margin: 0; color: #51616E">Open a card to see its rounds and notes, or to change its status.</p>
+</div>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; align-items: start">
+<sc-for list="{{columns}}" as="col" hint-placeholder-count="5">
+<section style="display: flex; flex-direction: column; gap: 10px; min-width: 0">
+<div style="display: flex; justify-content: space-between; align-items: baseline; padding-bottom: 8px; border-bottom: 3px solid {{col.color}}">
+<h2 style="margin: 0; font-size: 15px; font-weight: 700">{{col.name}}</h2>
+<span style="font-size: 14px; color: #51616E">{{col.count}}</span>
+</div>
+<sc-for list="{{col.cards}}" as="c" hint-placeholder-count="2">
+<button class="card" onClick="{{c.open}}" style="display: flex; flex-direction: column; gap: 4px; width: 100%; box-sizing: border-box; text-align: left; background: #FFFFFF; border: 1px solid #D5DDE4; border-radius: 10px; padding: 14px; cursor: pointer; color: #14212B; font-size: 14px; line-height: 1.4">
+<span style="font-size: 16px; font-weight: 700">{{c.company}}</span>
+<span>{{c.role}}</span>
+<span style="color: #51616E; font-size: 13px">{{c.loc}}</span>
+<span style="margin-top: 6px; font-size: 13px; font-weight: 600; color: {{c.nextColor}}">{{c.next}}</span>
+</button>
+</sc-for>
+<sc-if value="{{col.empty}}" hint-placeholder-val="{{ false }}">
+<p style="margin: 0; font-size: 14px; color: #51616E">Nothing here</p>
+</sc-if>
+</section>
+</sc-for>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isHistory}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 20px">
+<h1 style="margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700">Every application</h1>
+<div style="display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-end">
+<div style="display: flex; flex-direction: column; gap: 6px; flex: 1 1 240px; max-width: 380px">
+<label for="q" style="font-size: 13px; font-weight: 600">Company or role</label>
+<input id="q" type="text" value="{{q}}" onChange="{{setQ}}" style="height: 44px; box-sizing: border-box; padding: 0 12px; border: 1px solid #8997A3; border-radius: 8px; font-size: 15px; background: #FFFFFF; color: #14212B">
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="fm" style="font-size: 13px; font-weight: 600">Applied in</label>
+<select id="fm" value="{{month}}" onChange="{{setMonth}}" style="height: 44px; padding: 0 12px; border: 1px solid #8997A3; border-radius: 8px; font-size: 15px; background: #FFFFFF; color: #14212B">
+<option value="">Any month</option>
+<option value="2026-12">December 2026</option>
+<option value="2026-11">November 2026</option>
+<option value="2026-10">October 2026</option>
+<option value="2026-09">September 2026</option>
+<option value="2026-08">August 2026</option>
+<option value="2026-07">July 2026</option>
+<option value="2026-06">June 2026</option>
+<option value="2026-05">May 2026</option>
+</select>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="fs" style="font-size: 13px; font-weight: 600">Status</label>
+<select id="fs" value="{{status}}" onChange="{{setStatus}}" style="height: 44px; padding: 0 12px; border: 1px solid #8997A3; border-radius: 8px; font-size: 15px; background: #FFFFFF; color: #14212B">
+<option value="">Any status</option>
+<option>Applied</option>
+<option>Online test</option>
+<option>Interview</option>
+<option>Offer</option>
+<option>Rejected</option>
+<option>No reply</option>
+</select>
+</div>
+<p style="margin: 0; padding-bottom: 11px; color: #51616E">{{foundText}}</p>
+</div>
+<div style="overflow-x: auto; background: #FFFFFF; border: 1px solid #D5DDE4; border-radius: 10px">
+<table class="hist" style="width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-size: 15px">
+<thead>
+<tr>
+<th scope="col" style="width: 20%; text-align: left; padding: 12px 16px; font-size: 13px; color: #51616E; border-bottom: 1px solid #D5DDE4">Company</th>
+<th scope="col" style="width: 26%; text-align: left; padding: 12px 16px; font-size: 13px; color: #51616E; border-bottom: 1px solid #D5DDE4">Role</th>
+<th scope="col" style="width: 15%; text-align: left; padding: 12px 16px; font-size: 13px; color: #51616E; border-bottom: 1px solid #D5DDE4">Applied</th>
+<th scope="col" style="width: 14%; text-align: left; padding: 12px 16px; font-size: 13px; color: #51616E; border-bottom: 1px solid #D5DDE4">Status</th>
+<th scope="col" style="width: 25%; text-align: left; padding: 12px 16px; font-size: 13px; color: #51616E; border-bottom: 1px solid #D5DDE4">How far it went</th>
+</tr>
+</thead>
+<tbody>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="8">
+<tr>
+<th scope="row" style="text-align: left; padding: 4px 16px; border-bottom: 1px solid #E6EBEF"><button onClick="{{r.open}}" style="min-height: 44px; padding: 0; border: 0; background: none; color: #1B56A8; font-size: 15px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer">{{r.company}}</button></th>
+<td style="padding: 4px 16px; border-bottom: 1px solid #E6EBEF">{{r.role}}</td>
+<td style="padding: 4px 16px; border-bottom: 1px solid #E6EBEF">{{r.appliedText}}</td>
+<td style="padding: 4px 16px; border-bottom: 1px solid #E6EBEF; font-weight: 600; color: {{r.color}}">{{r.stage}}</td>
+<td style="padding: 4px 16px; border-bottom: 1px solid #E6EBEF">{{r.reached}}</td>
+</tr>
+</sc-for>
+</tbody>
+</table>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isJob}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 24px">
+<button onClick="{{back}}" style="align-self: flex-start; min-height: 44px; padding: 0; border: 0; background: none; color: #1B56A8; font-size: 15px; font-weight: 600; cursor: pointer">{{backLabel}}</button>
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px">
+<div style="display: flex; flex-direction: column; gap: 4px">
+<h1 style="margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700">{{job.company}}</h1>
+<p style="margin: 0; font-size: 17px">{{job.role}}, {{job.loc}}</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px">
+<sc-if value="{{canApply}}" hint-placeholder-val="{{ false }}">
+<button onClick="{{applyJob}}" style="height: 44px; padding: 0 16px; border: 1px solid #1B56A8; border-radius: 8px; background: #1B56A8; color: #FFFFFF; font-size: 14px; font-weight: 600; cursor: pointer">Apply</button>
+</sc-if>
+<sc-if value="{{askJob}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px">
+<span style="font-weight: 600">Did you finish applying?</span>
+<button onClick="{{yesJob}}" style="height: 44px; padding: 0 16px; border: 1px solid #1B56A8; border-radius: 8px; background: #1B56A8; color: #FFFFFF; font-size: 14px; font-weight: 600; cursor: pointer">Yes, applied</button>
+<button onClick="{{notJob}}" style="height: 44px; padding: 0 16px; border: 1px solid #8997A3; border-radius: 8px; background: #FFFFFF; color: #14212B; font-size: 14px; font-weight: 600; cursor: pointer">Not yet</button>
+</div>
+</sc-if>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="st" style="font-size: 13px; font-weight: 600">Status</label>
+<select id="st" value="{{job.stage}}" onChange="{{setStage}}" style="height: 44px; min-width: 180px; padding: 0 12px; border: 1px solid #8997A3; border-radius: 8px; font-size: 15px; font-weight: 600; background: #FFFFFF; color: #14212B">
+<option>Saved</option>
+<option>Applied</option>
+<option>Online test</option>
+<option>Interview</option>
+<option>Offer</option>
+<option>Rejected</option>
+<option>No reply</option>
+</select>
+</div>
+</div>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<section style="flex: 3 1 440px; min-width: 0; box-sizing: border-box; background: #FFFFFF; border: 1px solid #D5DDE4; border-radius: 10px; padding: 24px; display: flex; flex-direction: column; gap: 20px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 700">Rounds</h2>
+<sc-for list="{{job.timeline}}" as="t" hint-placeholder-count="4">
+<div style="display: flex; gap: 16px">
+<div style="flex: 0 0 64px; color: #51616E; font-size: 14px; padding-top: 1px">{{t.when}}</div>
+<div style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px">
+<div style="display: flex; flex-wrap: wrap; gap: 4px 12px"><span style="font-weight: 600">{{t.type}}</span><span style="font-weight: 600; color: {{t.color}}">{{t.result}}</span></div>
+<span style="color: #3D4D59; max-width: 60ch">{{t.note}}</span>
+</div>
+</div>
+</sc-for>
+<div style="border-top: 1px solid #E6EBEF; padding-top: 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="rt" style="font-size: 13px; font-weight: 600">Add a round</label>
+<select id="rt" value="{{newType}}" onChange="{{setNewType}}" style="height: 44px; padding: 0 12px; border: 1px solid #8997A3; border-radius: 8px; font-size: 15px; background: #FFFFFF; color: #14212B">
+<option>Online test</option>
+<option>Coding</option>
+<option>System design</option>
+<option>Behavioural</option>
+<option>Hiring manager</option>
+</select>
+</div>
+<div style="display: flex; flex-direction: column; gap: 6px">
+<label for="rr" style="font-size: 13px; font-weight: 600">Result</label>
+<select id="rr" value="{{newResult}}" onChange="{{setNewResult}}" style="height: 44px; padding: 0 12px; border: 1px solid #8997A3; border-radius: 8px; font-size: 15px; background: #FFFFFF; color: #14212B">
+<option>Waiting</option>
+<option>Passed</option>
+<option>Failed</option>
+</select>
+</div>
+<button onClick="{{addRound}}" style="height: 44px; padding: 0 20px; border: 0; border-radius: 8px; background: #1B56A8; color: #FFFFFF; font-size: 15px; font-weight: 600; cursor: pointer">Add round</button>
+</div>
+</section>
+<div style="flex: 2 1 300px; min-width: 0; display: flex; flex-direction: column; gap: 24px; padding: 8px 4px">
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 700">Details</h2>
+<div style="display: flex; justify-content: space-between; gap: 16px"><span style="color: #51616E">Applied</span><span>{{job.appliedText}}</span></div>
+<div style="display: flex; justify-content: space-between; gap: 16px"><span style="color: #51616E">CV sent</span><span>{{job.cv}}</span></div>
+<div style="display: flex; justify-content: space-between; gap: 16px"><span style="color: #51616E">Found through</span><span>{{job.via}}</span></div>
+<div style="display: flex; justify-content: space-between; gap: 16px"><span style="color: #51616E">Job code</span><span>{{job.code}}</span></div>
+</section>
+<section style="display: flex; flex-direction: column; gap: 8px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 700">Saved job description</h2>
+<p style="margin: 0; color: #3D4D59">{{job.desc}}</p>
+<p style="margin: 0; font-size: 13px; color: #51616E">Kept here even if the company removes the posting.</p>
+</section>
+</div>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{isResults}}" hint-placeholder-val="{{ false }}">
+<div style="display: flex; flex-direction: column; gap: 32px">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<h1 style="margin: 0; font-size: 28px; line-height: 1.2; font-weight: 700">{{headline}}</h1>
+<p style="margin: 0; color: #51616E">Based on the rounds you recorded.</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 40px 56px; align-items: flex-start">
+<section style="flex: 1 1 400px; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 700">Rounds passed, by type</h2>
+<sc-for list="{{passRates}}" as="p" hint-placeholder-count="4">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px"><span style="font-weight: 600">{{p.type}}</span><span>{{p.text}}</span></div>
+<div aria-hidden="true" style="height: 14px; border-radius: 4px; background: #D5DDE4; overflow: hidden"><div style="height: 14px; width: {{p.width}}; background: {{p.color}}"></div></div>
+</div>
+</sc-for>
+</section>
+<section style="flex: 1 1 400px; min-width: 0; display: flex; flex-direction: column; gap: 18px">
+<h2 style="margin: 0; font-size: 18px; font-weight: 700">How far applications get</h2>
+<sc-for list="{{funnel}}" as="f" hint-placeholder-count="4">
+<div style="display: flex; flex-direction: column; gap: 6px">
+<div style="display: flex; justify-content: space-between; gap: 12px"><span style="font-weight: 600">{{f.label}}</span><span>{{f.n}}</span></div>
+<div aria-hidden="true" style="height: 14px; border-radius: 4px; background: #D5DDE4; overflow: hidden"><div style="height: 14px; width: {{f.width}}; background: #1B56A8"></div></div>
+</div>
+</sc-for>
+</section>
+</div>
+</div>
+</sc-if>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+const TODAY = '2026-12-23';
+const MON = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const day = (d) => Number(d.slice(8)) + ' ' + MON[Number(d.slice(5, 7)) - 1];
+const R = (type, date, result, note) => ({ type, date, result, note });
+const APPS = [
+  { code: 'J482', company: 'Tallyport', role: 'SDE II, Backend', loc: 'Bengaluru', stage: 'Interview', applied: '2026-12-02', cv: 'Version 3', via: 'Digest', next: 'System design on 28 Dec', desc: 'Own the services that match payments to invoices. .NET or Java, message queues, 3 to 6 years.', rounds: [R('Online test', '2026-12-07', 'Passed', 'Two medium questions, finished both.'), R('Coding', '2026-12-14', 'Passed', 'Graph problem. Talked through trade-offs well.'), R('System design', '2026-12-28', 'Waiting', 'Practise capacity estimates before this one.')] },
+  { code: 'J455', company: 'Kestrel Cloud', role: 'Senior Backend Engineer', loc: 'Hyderabad', stage: 'Interview', applied: '2026-11-24', cv: 'Version 3', via: 'Digest', next: 'Coding round tomorrow', desc: 'Build storage APIs used by internal teams. Distributed systems experience needed.', rounds: [R('Online test', '2026-12-01', 'Passed', 'Harder than expected, passed 14 of 15 cases.'), R('Coding', '2026-12-24', 'Waiting', 'One hour, shared editor.')] },
+  { code: 'J501', company: 'Fernway', role: 'Backend Engineer', loc: 'Remote, India', stage: 'Online test', applied: '2026-12-10', cv: 'Version 3', via: 'Digest', next: 'Test due 26 Dec', desc: 'Small team building logistics APIs in Python and Postgres.', rounds: [R('Online test', '2026-12-26', 'Waiting', '90 minutes, three questions.')] },
+  { code: 'J377', company: 'Harbourline', role: 'Platform Engineer', loc: 'Copenhagen', stage: 'Offer', applied: '2026-10-05', cv: 'Version 2', via: 'Cold email', next: 'Reply by 30 Dec', desc: 'Run the event platform behind a trading product. Kafka, Kubernetes, C#.', rounds: [R('Coding', '2026-10-16', 'Passed', 'Practical task, not a puzzle.'), R('System design', '2026-10-27', 'Passed', 'Designed an event pipeline, close to my current work.'), R('Hiring manager', '2026-11-06', 'Passed', 'Asked a lot about relocation.')] },
+  { code: 'J510', company: 'Quillstack', role: 'SDE II', loc: 'Gurgaon', stage: 'Applied', applied: '2026-12-16', cv: 'Version 3', via: 'Digest', desc: 'Document search and permissions for large companies.', rounds: [] },
+  { code: 'J498', company: 'Cobalt Grid', role: 'Backend Engineer', loc: 'Pune', stage: 'Applied', applied: '2026-12-08', cv: 'Version 3', via: 'Referral', desc: 'Energy usage data, processed as it arrives. Azure and C#.', rounds: [] },
+  { code: 'J515', company: 'Lumen Freight', role: 'Software Engineer II', loc: 'Bengaluru', stage: 'Applied', applied: '2026-12-19', cv: 'Version 3', via: 'Digest', desc: 'Tracking and pricing services for road freight.', rounds: [] },
+  { code: 'J521', company: 'Marlow Pay', role: 'Senior Engineer, Ledger', loc: 'London', stage: 'Saved', applied: '', cv: 'Not sent yet', via: 'Digest', desc: 'Ledger and reconciliation services for card payments.', rounds: [] },
+  { code: 'J523', company: 'Zephyr Maps', role: 'Backend Engineer', loc: 'Remote, India', stage: 'Saved', applied: '', cv: 'Not sent yet', via: 'Digest', desc: 'Routing APIs with high request volume.', rounds: [] },
+  { code: 'J322', company: 'Pinehollow', role: 'Backend Engineer', loc: 'Bengaluru', stage: 'No reply', applied: '2026-09-02', cv: 'Version 2', via: 'Digest', desc: 'Internal tools and integrations.', rounds: [] },
+  { code: 'J301', company: 'Juniper Desk', role: 'SDE II', loc: 'Hyderabad', stage: 'Rejected', applied: '2026-08-18', cv: 'Version 2', via: 'Digest', desc: 'Support software with live chat at scale.', rounds: [R('Coding', '2026-08-28', 'Passed', 'Clean solution, ten minutes left.'), R('System design', '2026-09-08', 'Failed', 'Chat system. Did not cover what happens when a server goes down.')] },
+  { code: 'J268', company: 'Odessa Labs', role: 'Backend Engineer', loc: 'Remote, India', stage: 'Rejected', applied: '2026-07-21', cv: 'Version 1', via: 'Digest', desc: 'Data tools for research teams.', rounds: [R('Online test', '2026-07-29', 'Passed', 'Easy.'), R('Coding', '2026-08-06', 'Failed', 'Ran out of time on dynamic programming.')] },
+  { code: 'J214', company: 'Brightledger', role: 'SDE II, Backend', loc: 'Bengaluru', stage: 'Rejected', applied: '2026-06-12', cv: 'Version 1', via: 'Digest', desc: 'Accounting platform for small businesses. Microservices, SQL, queues.', rounds: [R('Online test', '2026-06-20', 'Passed', 'Two questions, one hour.'), R('Coding', '2026-07-02', 'Passed', 'Good feedback on naming and tests.'), R('System design', '2026-07-09', 'Failed', 'Weak on sharding and capacity estimates.')] },
+  { code: 'J188', company: 'Corvid Systems', role: 'Software Engineer II', loc: 'Noida', stage: 'No reply', applied: '2026-05-20', cv: 'Version 1', via: 'Digest', desc: 'Monitoring agents and dashboards.', rounds: [] }
+];
+const EVE = 'Evening email, 22 Dec', MORN = 'Morning email, 22 Dec';
+const INBOX = [
+  { code: 'J531', mail: EVE, company: 'Northlake Systems', role: 'SDE II, Payments', loc: 'Bengaluru', band: 'High match', why: 'C# and Azure, message queues, 3 to 6 years', desc: 'Payment services in C# on Azure, with message queues between them. 3 to 6 years.' },
+  { code: 'J534', mail: EVE, company: 'Alderway', role: 'Founding Engineer', loc: 'Remote, India', band: 'High match', why: 'Startup of 9 people, first backend hire', desc: 'First backend hire at a small startup. You choose the stack and own the API.' },
+  { code: 'J536', mail: EVE, company: 'Solvane', role: 'Backend Engineer', loc: 'Copenhagen', band: 'Medium match', why: 'Event pipelines fit, but asks for Kotlin', desc: 'Event pipelines in Kotlin for an energy trading team.' },
+  { code: 'J526', mail: MORN, company: 'Tidemark', role: 'Software Engineer II', loc: 'Hyderabad', band: 'High match', why: 'Cosmos DB and distributed systems', desc: 'Storage and sync services on Azure, using Cosmos DB.' },
+  { code: 'J528', mail: MORN, company: 'Rowan Analytics', role: 'Platform Engineer', loc: 'Gurgaon', band: 'Medium match', why: 'Azure fits, but mostly infrastructure work', desc: 'Build pipelines and cloud infrastructure for data teams.' }
+];
+const GOOD = '#1B56A8', BAD = '#B0430F', MUTE = '#51616E';
+const stageColor = (s) => s === 'Offer' ? GOOD : s === 'Rejected' ? BAD : s === 'No reply' ? MUTE : '#14212B';
+const resColor = (r) => r === 'Passed' ? GOOD : r === 'Failed' ? BAD : MUTE;
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { view: 'New jobs', inbox: INBOX, last: null, asked: {}, from: 'Board', code: 'J214', q: '', month: '', status: '', newType: 'Coding', newResult: 'Waiting', apps: APPS };
+  }
+  open(code) { this.setState((s) => ({ view: 'Job', from: s.view, code }), () => window.scrollTo(0, 0)); }
+  ask(code, on) { this.setState((s) => ({ asked: { ...s.asked, [code]: on } })); }
+  setTo(v) { this.edit((a) => ({ ...a, stage: v, applied: a.applied || (v === 'Saved' ? '' : TODAY), cv: a.applied || v === 'Saved' ? a.cv : 'Version 3' })); }
+  take(job, stage, text) {
+    this.setState((s) => ({
+      last: { text: job.company + ': ' + text, inbox: s.inbox, apps: s.apps },
+      inbox: s.inbox.filter((x) => x.code !== job.code),
+      apps: stage ? [{ code: job.code, company: job.company, role: job.role, loc: job.loc, desc: job.desc, stage, applied: stage === 'Applied' ? TODAY : '', cv: stage === 'Applied' ? 'Version 3' : 'Not sent yet', via: 'Digest', rounds: [] }].concat(s.apps) : s.apps
+    }));
+  }
+  edit(fn) { this.setState((s) => ({ last: null, apps: s.apps.map((a) => a.code === s.code ? fn(a, s) : a) })); }
+  renderVals() {
+    const s = this.state, apps = s.apps;
+    const waited = (a) => Math.round((Date.parse(TODAY) - Date.parse(a.applied)) / 864e5);
+    const nextOf = (a) => {
+      if (a.stage === 'Saved') return ['Not applied yet', MUTE];
+      if (a.stage === 'Applied') { const d = waited(a); return d >= 10 ? [d + ' days, follow up', BAD] : [d === 0 ? 'Sent today' : 'Sent ' + d + ' days ago', MUTE]; }
+      return [a.next || 'No date set', GOOD];
+    };
+    const names = [['Saved', '#8997A3'], ['Applied', '#8FB6E8'], ['Online test', '#5A8FD6'], ['Interview', '#2F6BC0'], ['Offer', '#123C78']];
+    const columns = names.map(([name, color]) => {
+      const cards = apps.filter((a) => a.stage === name).map((a) => { const n = nextOf(a); return { ...a, next: n[0], nextColor: n[1], open: () => this.open(a.code) }; });
+      return { name, color, cards, count: cards.length, empty: cards.length === 0 };
+    });
+    const sent = apps.filter((a) => a.applied);
+    const appliedText = (a) => a.applied ? day(a.applied) + ' ' + a.applied.slice(0, 4) : 'Not yet';
+    const reached = (a) => { const l = a.rounds[a.rounds.length - 1]; return l ? l.type + ', ' + l.result.toLowerCase() : 'No rounds'; };
+    const q = s.q.trim().toLowerCase();
+    const rows = sent.filter((a) => (!q || (a.company + ' ' + a.role).toLowerCase().includes(q)) && (!s.month || a.applied.startsWith(s.month)) && (!s.status || a.stage === s.status))
+      .sort((a, b) => b.applied.localeCompare(a.applied))
+      .map((a) => ({ ...a, appliedText: appliedText(a), reached: reached(a), color: stageColor(a.stage), open: () => this.open(a.code) }));
+    const j = apps.find((a) => a.code === s.code);
+    const timeline = (j.applied ? [{ when: day(j.applied), type: 'Applied', result: '', color: MUTE, note: 'Sent with CV ' + j.cv.toLowerCase() + '.' }] : [])
+      .concat(j.rounds.map((r) => ({ when: day(r.date), type: r.type, result: r.result, color: resColor(r.result), note: r.note })));
+    const all = apps.flatMap((a) => a.rounds).filter((r) => r.result !== 'Waiting');
+    const rates = ['Online test', 'Coding', 'System design', 'Behavioural', 'Hiring manager'].map((type) => {
+      const x = all.filter((r) => r.type === type), ok = x.filter((r) => r.result === 'Passed').length;
+      return { type, n: x.length, share: x.length ? ok / x.length : 1, text: ok + ' of ' + x.length };
+    }).filter((p) => p.n);
+    const low = rates.reduce((a, b) => b.share < a.share ? b : a, rates[0]);
+    const passRates = rates.map((p) => ({ ...p, width: Math.round(p.share * 100) + '%', color: p === low && p.share < 1 ? BAD : GOOD }));
+    const has = (f) => sent.filter(f).length;
+    const funnel = [['Applied', sent.length], ['Got a reply', has((a) => a.rounds.length > 0)], ['Reached an interview', has((a) => a.rounds.some((r) => r.type !== 'Online test'))], ['Offer', has((a) => a.stage === 'Offer')]]
+      .map(([label, n]) => ({ label, n, width: Math.round(n / sent.length * 100) + '%' }));
+    const cur = s.view === 'Job' ? s.from : s.view;
+    return {
+      nav: ['New jobs', 'Board', 'History', 'Results'].map((label) => ({ label: label === 'New jobs' && s.inbox.length ? 'New jobs (' + s.inbox.length + ')' : label, go: () => this.setState({ view: label }), bg: cur === label ? '#DCE8F7' : 'transparent', fg: cur === label ? '#123C78' : '#3D4D59' })),
+      isNew: s.view === 'New jobs', allDone: s.inbox.length === 0,
+      hasUndo: !!s.last, undoText: s.last ? s.last.text : '',
+      undo: () => this.setState((st) => st.last ? { inbox: st.last.inbox, apps: st.last.apps, last: null } : {}),
+      mails: [EVE, MORN].map((name) => ({ name, jobs: s.inbox.filter((x) => x.mail === name).map((x, i) => ({ ...x, line: i ? '1px solid #E6EBEF' : '0', bandColor: x.band === 'High match' ? GOOD : MUTE, fresh: !s.asked[x.code], opened: !!s.asked[x.code], apply: () => this.ask(x.code, true), notYet: () => this.ask(x.code, false), applied: () => this.take(x, 'Applied', 'moved to Applied.'), save: () => this.take(x, 'Saved', 'saved for later.'), skip: () => this.take(x, null, 'removed.') })) })).filter((m) => m.jobs.length),
+      isBoard: s.view === 'Board', isHistory: s.view === 'History', isJob: s.view === 'Job', isResults: s.view === 'Results',
+      columns, rows, foundText: rows.length + ' of ' + sent.length + ' applications',
+      q: s.q, month: s.month, status: s.status,
+      setQ: (e) => this.setState({ q: e.target.value }), setMonth: (e) => this.setState({ month: e.target.value }), setStatus: (e) => this.setState({ status: e.target.value }),
+      job: { ...j, appliedText: appliedText(j), timeline },
+      back: () => this.setState({ view: s.from }), backLabel: 'Back to ' + s.from.toLowerCase(),
+      setStage: (e) => this.setTo(e.target.value),
+      canApply: j.stage === 'Saved' && !s.asked[j.code], askJob: j.stage === 'Saved' && !!s.asked[j.code],
+      applyJob: () => this.ask(j.code, true), notJob: () => this.ask(j.code, false), yesJob: () => this.setTo('Applied'),
+      newType: s.newType, newResult: s.newResult,
+      setNewType: (e) => this.setState({ newType: e.target.value }), setNewResult: (e) => this.setState({ newResult: e.target.value }),
+      addRound: () => this.edit((a, st) => ({ ...a, rounds: a.rounds.concat(R(st.newType, TODAY, st.newResult, 'Added just now.')) })),
+      passRates, funnel, headline: low && low.share < 1 ? low.type + ' is your weakest round' : 'You are passing every round'
+    };
+  }
+}
+</script>
+</body>
+</html>
