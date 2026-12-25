@@ -23,7 +23,7 @@ from tests.db.conftest import needs_db
 from tests.db.phase2_helpers import startup
 from tests.db.test_digest_send import PROFILE, add_jobs, status
 from tests.db.test_digest_send import settings as settings
-from tests.db.test_digest_store import HASH
+from tests.db.test_digest_store import HASH, rank
 from tests.mail_fakes import FakeMailer
 
 pytestmark = needs_db
@@ -101,8 +101,10 @@ def suggested(session: Session, slug: str, at: datetime, final: float = 80.0) ->
     return company_id
 
 
-def lines(session: Session, now: datetime, *, on: bool = True) -> StartupLines:
-    return startup_lines(session, now=now, effective_hash=HASH, suggest_enabled=on)
+def lines(
+    session: Session, now: datetime, *, on: bool = True, in_email: frozenset[int] = frozenset()
+) -> StartupLines:
+    return startup_lines(session, now=now, effective_hash=HASH, suggest_enabled=on, in_email=in_email)
 
 
 def send(session: Session, at: datetime, *, ok: bool = True, on: bool = True) -> StartupLines:
@@ -354,6 +356,36 @@ def test_a_role_already_emailed_as_a_job_is_not_shown_again(session: Session) ->
         assert (found.held.already_sent, found.held.waiting) == ((1, 0) if sent else (0, 1))
 
 
+@pytest.mark.parametrize(
+    ("fit", "profile_hash", "shown"),
+    [("Low", HASH, False), ("Medium", HASH, True), ("Low", "x" * 64, True), (None, HASH, True)],
+)
+def test_a_role_ranked_low_for_the_current_profile_is_no_news(
+    session: Session, fit: str | None, profile_hash: str, shown: bool
+) -> None:
+    company = startup(session, "acme")
+    job_id = open_role(session, company, MORNING)
+    if fit is not None:
+        rank(session, job_id, 30, fit, profile_hash)
+    found = send(session, MORNING)
+    assert ids(found.hot) == ([company] if shown else [])
+    assert found.held.ranked_low == (0 if shown else 1)
+    assert (company in digest_items.companies_shown(session)) is shown  # no news: not shown, not recorded
+
+
+def test_take_your_shot_leaves_out_the_same_roles_but_keeps_the_company(session: Session) -> None:
+    company = suggested(session, "acme", MORNING)
+    low = open_role(session, company, MORNING, "low")
+    listed = open_role(session, company, MORNING, "listed")
+    open_role(session, company, MORNING, "unranked")
+    rank(session, low, 30, "Low")
+    found = lines(session, MORNING, in_email=frozenset({listed}))
+    [line] = found.shots
+    assert [news.code for news in line.news] == [f"J{listed + 1}"]
+    assert (found.held.ranked_low, found.held.in_this_email) == (1, 1)
+    assert "1 in this email's jobs, 0 already emailed, 1 ranked Low" in (found.summary() or "")
+
+
 def test_a_company_that_never_sponsors_is_left_out(session: Session) -> None:
     never, some = startup(session, "never"), startup(session, "some")
     for company in (never, some):
@@ -461,6 +493,46 @@ def test_a_signals_only_digest_is_sent_and_its_numbers_recorded_first(
     assert resolved is not None
     assert resolved.target.id == companies[1]
     assert step(session, settings, mailer)[0] == ["digest: no new jobs, no email"]
+
+
+def plain_text(mailer: FakeMailer) -> str:
+    body = mailer.sent[-1].get_body(preferencelist=("plain",))
+    assert body is not None
+    return body.get_content()
+
+
+def test_a_new_medium_role_with_a_signal_is_in_the_email_once(
+    session: Session, settings: Settings, frozen: datetime
+) -> None:
+    company = startup(session, "acme")
+    job_id = open_role(session, company, frozen - HOUR)
+    rank(session, job_id, 60, "Medium")
+    mailer = FakeMailer()
+    out, _, _ = step(session, settings, mailer)
+    text_part = plain_text(mailer)
+    assert text_part.count(f"J{job_id}") == 1
+    assert "Can apply" in text_part
+    assert "Hot signals" not in text_part
+    assert str(mailer.sent[0]["Subject"]).startswith("1 new: 1 Startup [")
+    assert any("1 in this email's jobs" in line for line in out)
+    assert session.scalars(select(DigestItem)).all() == []  # not shown, so not recorded
+
+
+@pytest.mark.parametrize("fit", ["Medium", "Low"])
+def test_team_growth_still_shows_without_the_role(
+    session: Session, settings: Settings, frozen: datetime, fit: str
+) -> None:
+    company = startup(session, "acme")
+    job_id = open_role(session, company, frozen - HOUR)
+    rank(session, job_id, 60 if fit == "Medium" else 30, fit)
+    grow(session, company, frozen - HOUR)
+    mailer = FakeMailer()
+    step(session, settings, mailer)
+    text_part = plain_text(mailer)
+    assert "1. Acme" in text_part
+    assert "Signal: team 12 to 17" in text_part
+    assert text_part.count(f"J{job_id}") == (1 if fit == "Medium" else 0)
+    assert "New role" not in text_part
 
 
 def test_a_dry_run_records_nothing(session: Session, settings: Settings, frozen: datetime) -> None:

@@ -758,12 +758,14 @@ def next_digest(
     lines: list[str] = []
     warnings: tuple[str, ...] = ()
     startups, footer = StartupLines(), None
+    jobs = select_digest(session, profile.effective_hash, now.date())  # the job sections alone
     try:
         startups = startup_lines(
             session,
             now=now,
             effective_hash=profile.effective_hash,
             suggest_enabled=bool(settings.suggest_enabled),
+            in_email=jobs.job_ids if jobs else frozenset(),
         )
     except Exception as exc:  # the type only: a message can quote values
         session.rollback()
