@@ -1,6 +1,6 @@
 ---
 name: brick
-description: Build one brick from docs/bricks end to end (plan, independent review, build, tests, review of the diff and the real output) and leave it staged for Rahul to commit.
+description: Build one brick from docs/bricks end to end (plan, two independent reviews, build, tests, review of the diff and the real output) and leave it staged for Rahul to commit.
 argument-hint: "<brick number> [plan]"
 disable-model-invocation: true
 ---
@@ -22,13 +22,18 @@ stop after step 3 and show the plan.
 - Measure instead of assuming: for every filter, cap or threshold, count what it keeps and drops in real data
   (read-only). For every job or company field you change, find everything that reads it.
 - Write the plan to `.brick/plan.md`: files, migration, behaviour, tests, the counts, open questions with your
-  recommended answers.
+  recommended answers, and a "Decisions made" list: each choice the spec leaves open, with its reason. Check
+  `docs/decision-guide.md` first. Add to the list whenever you decide something later.
 
 ## 3. Review the plan
+- Answer open questions yourself, choosing the simplest option that fits the HLD and the guide, and add each to
+  "Decisions made". Questions under "Stop and ask" go to Rahul.
 - Run the `brick-reviewer` agent: give it the brick number and "plan review".
-- Fix every blocker, or write in the plan why it is wrong. Review again until no blockers; at most 2 rounds.
-- Answer open questions yourself, choosing the simplest option that fits the HLD, and record each decision in the
-  plan. Questions under "Stop and ask" go to Rahul.
+- Then run the `product-reviewer` agent the same way. It speaks for Rahul, but its yes is never his approval.
+- Fix every blocker, or write in the plan why it is wrong. Review again until no blockers; at most 2 rounds for each
+  agent.
+- When the two disagree, correctness and safety win, then usefulness, then simplicity. Mark that decision "reviewers
+  disagreed" in the list, and mark those where `product-reviewer` found "no rule".
 - If the spec says `Gate: plan`, show Rahul the plan and wait for his yes.
 
 ## 4. Build
@@ -44,26 +49,28 @@ stop after step 3 and show the plan.
 
 ## 6. Real output review
 Only if the brick changes something Rahul sees (email, page, list). Otherwise say in `.brick/report.md` why it was
-skipped.
+skipped, and if "Decisions made" grew after step 3, run `product-reviewer` with "decisions review" instead.
 - Build the real output from live data into `out/` (gitignored): read-only, no full crawl, nothing sent. If live data
   can't show the change (for example, it needs a migration that isn't applied), use the closest real data and list
   that under "Not verified".
 - Next to it, write `out/review-context.md` for the reviewer, who can't query the database: the output's path, which
   sections the brick changed, a short summary of the profile and filters, and for each item its ranking and score,
   whether it passes the filter, and when it was last emailed.
-- Run `brick-reviewer` with the brick number and "output review". Fix blockers, rebuild the output and review again;
-  at most 2 rounds. If blockers remain, stop and report them.
+- Run `product-reviewer` with the brick number and "output review"; it also judges "Decisions made". Fix blockers,
+  rebuild the output and review again; at most 2 rounds. If blockers remain, stop and report them. Correctness and
+  safety still win: a fix never reopens a `brick-reviewer` blocker. Mark the list as in step 3.
 - If a fix changed code: related tests, a new patch and "diff review", then the full suite once more.
 
 ## 7. Report, then stop
 Leave everything staged. Write two files first:
-- `.brick/report.md`, the details: files changed, each decision with its reason, differences from the spec, test
-  results (passed, failed, skipped, time taken), what the reviewer found and you fixed, how to test, what we did and why.
+- `.brick/report.md`, the details: files changed, every decision with its reason and the rule or precedent
+  used, differences from the spec, test results (passed, failed, skipped, time taken), what each reviewer found and you
+  fixed, how to test, what we did and why.
 - `.brick/pr.md`, the PR text. It becomes public: no profile, CV, ranking or contact details.
 
 Then report in chat, at most 15 lines, in plain words:
 1. What Rahul will notice.
-2. Decisions made for him, one line each.
+2. Only the decisions marked "no rule" or "reviewers disagreed", one line each. If there are none, say so in one line.
 3. Not verified.
 4. His check, copied from the spec, with exact commands.
 
@@ -77,6 +84,10 @@ Any later change, whether Rahul asked for it or you found it, gets all of this a
 tests, a new patch and "diff review", step 6 if it changes what he sees, then the full suite once. Stage it, update
 `.brick/report.md` and `.brick/pr.md`, and report as in step 7. If the PR is already open, give
 `gh pr edit --body-file .brick/pr.md` instead of `gh pr create`.
+
+When Rahul overrules a decision, also propose one new line for `docs/decision-guide.md`, as its last section says: a
+precedent if a rule already covers it, a new rule only if none does. Show the exact line; add it only after his yes.
+The guide is public: no profile, CV, ranking or contact details.
 
 ## Stop and ask
 Ask Rahul only in the cases below. For anything else, take the option you would recommend and list it as a decision.
