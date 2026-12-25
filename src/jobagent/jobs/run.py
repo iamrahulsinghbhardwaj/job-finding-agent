@@ -417,7 +417,8 @@ def _yc_jobs_plan(session: Session, step: YcJobsStep | None) -> tuple[YcJobsPlan
         now = now_utc()
         found, bad = yc_store.targets(session, step.registry_slugs)
         chosen = yc_store.ensure_sources(session, yc_jobs_.order(found, now)[: max(step.limit, 0)])
-        known = {t.company_id: repo.known_job_ids(session, t.source_id) for t in chosen if t.source_id}
+        stored = repo.known_job_ids_by_source(session, [t.source_id for t in chosen if t.source_id])
+        known = {t.company_id: stored[t.source_id] for t in chosen if t.source_id}
         keys: dict[int, set[DedupeKey]] = {}
         for company_id, slug, title, country in yc_store.board_jobs(session, [t.company_id for t in chosen]):
             key = stored_key(slug, title, country)

@@ -342,7 +342,7 @@ def sync_registry(session: Session, companies: Iterable[core.Company]) -> dict[S
     return ids
 
 
-# Outcomes of upsert_yc_company (counts only, for the ingestion report).
+# Outcomes of upsert_yc_companies (counts only, for the ingestion report).
 YC_NEW = "new"
 YC_REFRESHED = "refreshed"
 YC_UPGRADED = "upgraded"  # was unreviewed: now confirmed T1_STARTUP
@@ -351,22 +351,27 @@ YC_IN_REGISTRY = "in_registry"  # a companies.yaml company: not touched at all
 _YC_FIELDS = ("website", "one_liner", "yc_batch", "team_size", "is_hiring", "hq_location", "niche")
 
 
-def upsert_yc_company(
-    session: Session,
-    *,
-    registry_slugs: AbstractSet[str],
-    slug: str,
-    name: str,
-    website: str | None = None,
-    one_liner: str | None = None,
-    yc_batch: str | None = None,
-    team_size: int | None = None,
-    hq_location: str | None = None,
-    niche: str | None = None,
-    regions: Sequence[str] = (),
-    is_hiring: bool | None = None,
-) -> str:
-    """Upsert one company from the YC directory; returns the outcome (YC_* above).
+@dataclass(frozen=True)
+class YcDetails:
+    """What the YC directory says about one company."""
+
+    slug: str
+    name: str
+    website: str | None = None
+    one_liner: str | None = None
+    yc_batch: str | None = None
+    team_size: int | None = None
+    hq_location: str | None = None
+    niche: str | None = None
+    regions: Sequence[str] = ()
+    is_hiring: bool | None = None
+
+
+def upsert_yc_companies(
+    session: Session, found: Sequence[YcDetails], *, registry_slugs: AbstractSet[str]
+) -> list[str]:
+    """Upsert companies from the YC directory; returns the outcome of each (YC_* above), in order. A
+    handful of statements for any number of companies: one round trip each took 5 minutes for 790.
 
     Tier rules (CLAUDE.md "Tiers", HLD §4):
     - in companies.yaml (registry_slugs), or a row first added by the registry: never touched;
@@ -376,50 +381,86 @@ def upsert_yc_company(
     - details (regions and is_hiring too): refreshed daily on rows the YC directory added (team size
       grows, hiring starts and stops); on other rows only empty fields are filled.
     """
-    company = session.execute(select(Company).where(Company.slug == slug)).scalar_one_or_none()
-    outcome = yc_outcome(company, slug, registry_slugs)
-    if outcome == YC_IN_REGISTRY:
-        return outcome
-    details = {"website": website, "one_liner": one_liner, "yc_batch": yc_batch, "team_size": team_size}
-    details |= {"is_hiring": is_hiring, "hq_location": hq_location, "niche": niche}
-    region_list = sorted({r[:60] for r in regions if r})
-    if company is None:
-        company = Company(slug=slug, name=name, tier=core.Tier.T1_STARTUP.value, source_list=YC, **details)
-        company.review_status = CONFIRMED
-        company.regions = region_list
-        session.add(company)
-        session.flush()
-        if company.team_size is not None:
-            signals.record_team_size(session, company.id, company.team_size)
-        return outcome
+    rows = companies_by_slug(session, [d.slug for d in found])
+    outcomes: list[str] = []
+    touched: list[Company] = []
+    hiring_changed: list[Company] = []
+    for details in found:
+        company = rows.get(details.slug)
+        outcome = yc_outcome(company, details.slug, registry_slugs)
+        outcomes.append(outcome)
+        if outcome == YC_IN_REGISTRY:
+            continue
+        if company is None:
+            company = rows[details.slug] = _new_yc_company(details)
+            session.add(company)
+        else:
+            was_hiring = company.is_hiring
+            _refresh_yc_company(company, details, upgrade=outcome == YC_UPGRADED)
+            if None not in (was_hiring, company.is_hiring) and company.is_hiring != was_hiring:
+                hiring_changed.append(company)
+        touched.append(company)
+    session.flush()
+    signals.record_team_sizes(session, {c.id: c.team_size for c in touched if c.team_size is not None})
+    if hiring_changed:
+        _reactivate_yc_pages(session, [c.id for c in hiring_changed])
+    return outcomes
+
+
+def _yc_fields(details: YcDetails) -> dict[str, Any]:
+    return {name: getattr(details, name) for name in _YC_FIELDS}
+
+
+def _yc_regions(details: YcDetails) -> list[str]:
+    return sorted({r[:60] for r in details.regions if r})
+
+
+def _new_yc_company(details: YcDetails) -> Company:
+    return Company(
+        slug=details.slug,
+        name=details.name,
+        tier=core.Tier.T1_STARTUP.value,
+        source_list=YC,
+        review_status=CONFIRMED,
+        regions=_yc_regions(details),
+        **_yc_fields(details),
+    )
+
+
+def _refresh_yc_company(company: Company, details: YcDetails, *, upgrade: bool) -> None:
     refresh = company.source_list == YC
-    was_hiring = company.is_hiring
     if refresh:
-        company.name = name
-    for field in _YC_FIELDS:
-        value = details[field]
-        if value is not None and (refresh or getattr(company, field) is None):
-            setattr(company, field, value)
-    if region_list and (refresh or not company.regions):
-        company.regions = region_list
-    if outcome == YC_UPGRADED:
+        company.name = details.name
+    for name, value in _yc_fields(details).items():
+        if value is not None and (refresh or getattr(company, name) is None):
+            setattr(company, name, value)
+    regions = _yc_regions(details)
+    if regions and (refresh or not company.regions):
+        company.regions = regions
+    if upgrade:
         company.tier = core.Tier.T1_STARTUP.value
         company.review_status = CONFIRMED
-    session.flush()
-    if company.team_size is not None:
-        signals.record_team_size(session, company.id, company.team_size)
-    if was_hiring is not None and company.is_hiring is not None and company.is_hiring != was_hiring:
-        reactivate_yc_page(session, company.id)
-    return outcome
+
+
+def upsert_yc_company(
+    session: Session, *, registry_slugs: AbstractSet[str], slug: str, name: str, **details: Any
+) -> str:
+    """One company (YcDetails fields as keywords): see upsert_yc_companies."""
+    found = YcDetails(slug=slug, name=name, **details)
+    return upsert_yc_companies(session, [found], registry_slugs=registry_slugs)[0]
 
 
 def reactivate_yc_page(session: Session, company_id: int) -> int:
     """The company's hiring changed: a YC jobs page stopped after repeated 404s (db/yc_jobs) is
     fetched again. Returns the number of sources reactivated."""
+    return _reactivate_yc_pages(session, [company_id])
+
+
+def _reactivate_yc_pages(session: Session, company_ids: Sequence[int]) -> int:
     result = session.execute(
         update(Source)
         .where(
-            Source.company_id == company_id,
+            Source.company_id.in_(company_ids),
             Source.platform == core.Platform.YC.value,
             Source.status == STALE,
         )
@@ -430,7 +471,7 @@ def reactivate_yc_page(session: Session, company_id: int) -> int:
 
 
 def yc_outcome(company: Company | None, slug: str, registry_slugs: AbstractSet[str]) -> str:
-    """What a YC find does to this company (the decision of upsert_yc_company, without writing)."""
+    """What a YC find does to this company (the decision of upsert_yc_companies, without writing)."""
     if slug in registry_slugs or (company is not None and company.source_list == REGISTRY):
         return YC_IN_REGISTRY
     if company is None:

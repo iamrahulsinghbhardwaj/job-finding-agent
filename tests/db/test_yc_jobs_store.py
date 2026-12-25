@@ -8,7 +8,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import select, update
+import pytest
+from sqlalchemy import event, select, update
 from sqlalchemy.orm import Session
 
 from jobagent.adapters.ashby import AshbySource
@@ -19,6 +20,7 @@ from jobagent.db import yc_jobs as store
 from jobagent.db.ingest_runs import BLOCKED, OK
 from jobagent.db.models import Company, Job, Source
 from jobagent.digest.select import select_digest
+from jobagent.pipeline import crawl as crawl_module
 from jobagent.pipeline import yc_jobs as yc
 from jobagent.pipeline.crawl import store_listing
 from jobagent.pipeline.dedupe import merge_yc_duplicates
@@ -494,3 +496,61 @@ def test_directory_warning_after_three_runs_blocked(session: Session) -> None:
     session.flush()
     assert store.directory_runs_blocked(session) == 0
     assert [w.split(":")[0] for w in store.warnings(session)] == ["YC job pages"]
+
+
+# --- stored in groups -----------------------------------------------------------------------------
+
+
+def many_pages(session: Session, count: int) -> yc.YcFetch:
+    """`count` companies: every fifth a timeout, the rest one role each."""
+    for i in range(count):
+        add_startup(session, f"co-{i}")
+    found, _ = store.targets(session, frozenset())
+    results = []
+    for n, t in enumerate(store.ensure_sources(session, sorted(found, key=lambda t: t.company_id))):
+        if n % 5 == 0:
+            results.append(yc.YcFetched(t, yc.TRANSIENT, error="TimeoutError: source took too long"))
+            continue
+        src = YcJobsSource(t.company, t.company.sources[0], None, now=lambda: DAY1)  # type: ignore[arg-type]
+        results.append(yc.YcFetched(t, yc.OK, [src._to_raw_job(yc_items()[0], DAY1)]))
+    return yc.YcFetch(results, yc.HOST_OK)
+
+
+def test_storing_50_companies_takes_a_few_statements(session: Session) -> None:
+    fetched = many_pages(session, 50)
+    run_id = repo.start_run(session)
+    session.commit()
+    statements: list[str] = []
+
+    def count(conn: Any, cursor: Any, statement: str, *_: Any) -> None:
+        statements.append(statement)
+
+    connection = session.connection()
+    event.listen(connection, "before_cursor_execute", count)
+    report = yc.YcReport(total=50)
+    try:
+        stored = yc.store_all(session, run_id, fetched, DAY1, report)
+    finally:
+        event.remove(connection, "before_cursor_execute", count)
+    letters = sum("INSERT INTO dead_letter" in s for s in statements)
+    assert letters == 10
+    assert len(statements) - letters <= 25  # one company at a time took about 11 each
+    assert (len(stored.new_job_ids), report.jobs, report.new, report.fetched) == (40, 40, 40, 50)
+    assert "one by one" not in report.summary()
+
+
+def test_a_failed_group_is_counted_once_and_said_in_the_summary(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fetched = many_pages(session, 10)
+    run_id = repo.start_run(session)
+    session.commit()
+
+    def fail(*_: Any) -> Any:
+        raise RuntimeError
+
+    monkeypatch.setattr(crawl_module, "_store_together", fail)
+    report = yc.YcReport(total=10)
+    stored = yc.store_all(session, run_id, fetched, DAY1, report)
+    assert (len(stored.new_job_ids), report.jobs, report.new, report.fetched) == (8, 8, 8, 10)
+    assert report.summary().endswith("; 1 groups stored one by one")

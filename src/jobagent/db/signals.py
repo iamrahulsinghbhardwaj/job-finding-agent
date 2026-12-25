@@ -14,11 +14,11 @@ Team size history (company_size) lives here too: team_growth reads the size stor
 Functions take a Session and never commit (the caller owns the transaction).
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.dialects.postgresql import distinct_on, insert
 from sqlalchemy.orm import Session
 
 from jobagent.core.clock import aware
@@ -127,6 +127,27 @@ def record_team_size(
         values["observed_at"] = aware(observed_at, "observed_at")
     session.execute(insert(CompanySize).values(**values))
     return True
+
+
+def record_team_sizes(session: Session, sizes: Mapping[int, int]) -> int:
+    """record_team_size for many companies (company id -> size) in two statements; how many were stored."""
+    if not sizes:
+        return 0
+    latest = session.execute(
+        select(CompanySize.company_id, CompanySize.team_size)
+        .where(CompanySize.company_id.in_(sizes))
+        .ext(distinct_on(CompanySize.company_id))
+        .order_by(CompanySize.company_id, CompanySize.observed_at.desc(), CompanySize.id.desc())
+    )
+    stored = {r.company_id: r.team_size for r in latest}
+    changed = [
+        {"company_id": company_id, "team_size": size}
+        for company_id, size in sizes.items()
+        if stored.get(company_id) != size
+    ]
+    if changed:
+        session.execute(insert(CompanySize).values(changed))
+    return len(changed)
 
 
 def sizes_at(session: Session, at: datetime) -> dict[int, tuple[int, datetime]]:

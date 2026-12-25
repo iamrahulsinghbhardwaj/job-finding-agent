@@ -15,7 +15,7 @@ from jobagent.core import models as core
 from jobagent.core.clock import now_utc
 from jobagent.core.http import PoliteClient
 from jobagent.db import ingest_runs, repo
-from jobagent.db.models import Company, IngestRun
+from jobagent.db.models import Company, CompanySize, IngestRun
 from jobagent.ingest.yc_directory import (
     NAME,
     ROBOTS_URL,
@@ -261,3 +261,61 @@ def test_cli_dry_run_never_reads_ingest_run(
     out = capsys.readouterr().out
     assert "outcomes: new 3" in out
     assert "yc: ok, 3 companies from 3 batches" in out
+
+
+# --- batched writes -----------------------------------------------------------------------------
+
+
+def directory(n: int, **changes: Any) -> list[YcCompany]:
+    base = YcCompany(
+        slug="",
+        name="",
+        website="https://x.example",
+        one_liner="x",
+        yc_batch="W24",
+        team_size=40,
+        hq_location=None,
+        niche=None,
+        regions=frozenset({"Remote"}),
+        is_hiring=True,
+    )
+    return [dataclasses.replace(base, slug=f"co-{i}", name=f"Co {i}", **changes) for i in range(n)]
+
+
+def test_applying_500_companies_takes_a_handful_of_statements(session: Session) -> None:
+    """Each statement is a round trip to the database: one per company made the step take 5 minutes."""
+    statements: list[bool] = []
+
+    def count(conn: Any, cursor: Any, statement: str, params: Any, context: Any, executemany: bool) -> None:
+        statements.append(executemany)
+
+    connection = session.connection()
+    event.listen(connection, "before_cursor_execute", count)
+    try:
+        apply_companies(session, directory(500), REGISTRY, first := IngestReport())
+        added = len(statements)
+        statements.clear()
+        apply_companies(session, directory(500), REGISTRY, again := IngestReport())
+        unchanged = len(statements)
+        statements.clear()
+        apply_companies(session, directory(500, team_size=41, is_hiring=False), REGISTRY, IngestReport())
+        changed = len(statements)
+    finally:
+        event.remove(connection, "before_cursor_execute", count)
+    assert first.outcomes == {repo.YC_NEW: 500}
+    assert again.outcomes == {repo.YC_REFRESHED: 500}
+    assert added <= 8
+    assert unchanged <= 3
+    assert changed <= 6
+
+
+def test_team_size_history_gets_a_row_only_when_the_size_changes(session: Session) -> None:
+    for size in (40, 40, 41, None, 40):
+        apply_companies(session, directory(3, team_size=size), REGISTRY, IngestReport())
+    sizes = session.scalars(
+        select(CompanySize.team_size)
+        .join(Company, Company.id == CompanySize.company_id)
+        .where(Company.slug == "co-1")
+        .order_by(CompanySize.id)
+    ).all()
+    assert sizes == [40, 41, 40]

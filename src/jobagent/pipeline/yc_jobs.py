@@ -4,8 +4,8 @@ Which: confirmed Tier 1 Startups with is_hiring = true outside companies.yaml (d
 At most MAX_PAGES_PER_RUN list pages a run, inside RUN_BUDGET seconds, in this order (`order`):
 companies not fetched in the last FRESH hours first; within them companies without a board of their
 own first (YC is their only listing), then oldest-fetched first (never fetched first). With two runs a
-day that reads every hiring startup about every 1.6 days (377 on 16 Dec 2026), board companies at least
-every two days. Companies not reached wait and are first in line next run.
+day (160 pages) the no-board companies (294 on 26 Dec 2026) are read about every two days and the 97 with
+a board in between, within about a week. Companies not reached wait and are first in line next run.
 
 How: every page is on one host, so one worker reads them one after another (PoliteClient spaces them
 >= 1 s apart). robots.txt is read once per run first; a path it disallows is never fetched. The YC
@@ -46,12 +46,12 @@ from jobagent.db.ingest_runs import BLOCKED as HOST_BLOCKED
 from jobagent.db.ingest_runs import FAILED as HOST_FAILED
 from jobagent.db.ingest_runs import OK as HOST_OK
 from jobagent.db.yc_jobs import YcTarget
-from jobagent.pipeline.crawl import CrawledJob, describe_error, store_listing
+from jobagent.pipeline.crawl import CrawledJob, describe_error, in_groups, listing, store_group
 from jobagent.pipeline.dedupe import DedupeKey, dedupe_key
 from jobagent.pipeline.filter import passes
 from jobagent.pipeline.normalize import normalize, source_key
 
-MAX_PAGES_PER_RUN = 120
+MAX_PAGES_PER_RUN = 80  # 58-78 were read while slow storing cut the step short; see HLD §5
 MAX_DETAILS_PER_RUN = 20
 RUN_BUDGET = 240.0  # seconds for every YC page of a run (list and job pages), inside the 20-minute job
 FRESH = timedelta(hours=48)
@@ -97,6 +97,7 @@ class YcReport:
     details: int = 0
     went_stale: int = 0
     merged: int = 0
+    one_by_one: int = 0  # groups that failed together and were stored one company at a time
     bad_slugs: int = 0
     host: str = HOST_OK
     skip: str | None = None
@@ -116,6 +117,8 @@ class YcReport:
         if self.went_stale:
             line += f"; {self.went_stale} pages stopped (404 x{store.GONE_AFTER})"
         line += f"; {self.total - self.fetched} waiting"
+        if self.one_by_one:
+            line += f"; {self.one_by_one} groups stored one by one"
         if self.host == HOST_BLOCKED:
             line += "; host blocked"
         elif self.host == HOST_FAILED:
@@ -252,43 +255,46 @@ class YcStored:
 
 
 def store_all(session: Session, run_id: int, fetched: YcFetch, now: datetime, report: YcReport) -> YcStored:
-    """Store every fetched page and its state, and the host's status. Commits per company."""
+    """Store every fetched page and its state, and the host's status. Commits per group of companies."""
     new: set[int] = set()
     jobs: list[CrawledJob] = []
     report.host = fetched.host
     report.details = fetched.details
     for result in fetched.results:
         report.kinds[result.kind] += 1
-        target = result.target
-        if result.kind not in FETCHED or target.source_id is None:
-            continue
+    pages = [(r.target, r.target.source_id, r) for r in fetched.results if r.kind in FETCHED]
+    pages = [(target, source_id, r) for target, source_id, r in pages if source_id is not None]
+    known = repo.known_job_ids_by_source(session, [source_id for _, source_id, _ in pages])
+    groups = in_groups(pages, lambda p: p[0].company.slug, alone=lambda p: p[2].kind not in (OK, TRANSIENT))
+    for group in groups:
+        _, source_id, result = group[0]
         if result.kind in (OK, TRANSIENT):
-            stored = store_listing(
-                session,
-                run_id,
-                company=target.company,
-                config=target.company.sources[0],
-                source_id=target.source_id,
-                known=repo.known_job_ids(session, target.source_id),
-                raws=result.raws,
-                full_listing=result.kind == OK,
-                error=result.error if result.kind == TRANSIENT else None,
-            )
-            if result.kind == OK:
-                store.record_ok(session, target.source_id, now)
-            else:
-                store.record_transient(session, target.source_id, now)
-            report.jobs += len(result.raws)
-            new |= stored.new_job_ids
-            jobs += stored.jobs
+            listings = [
+                listing(
+                    company=t.company,
+                    config=t.company.sources[0],
+                    source_id=i,
+                    known=known[i],
+                    raws=r.raws,
+                    full_listing=r.kind == OK,
+                    error=(r.error or r.kind) if r.kind == TRANSIENT else None,
+                )
+                for t, i, r in group
+            ]
+            done = store_group(session, run_id, listings, now)
+            report.one_by_one += done.one_by_one
+            report.jobs += sum(len(r.raws) for _, _, r in group)
+            for stored in done.stored:
+                new |= stored.new_job_ids
+                jobs += stored.jobs
+            continue
+        with session.begin_nested():
+            error = result.error or result.kind
+            repo.record_dead_letter(session, run_id=run_id, source_id=source_id, error=error)
+        if result.kind == GONE:
+            report.went_stale += store.record_gone(session, source_id, now)
         else:
-            with session.begin_nested():
-                error = result.error or result.kind
-                repo.record_dead_letter(session, run_id=run_id, source_id=target.source_id, error=error)
-            if result.kind == GONE:
-                report.went_stale += store.record_gone(session, target.source_id, now)
-            else:
-                store.record_transient(session, target.source_id, now)
+            store.record_transient(session, source_id, now)
         session.commit()
     counts = {k: report.kinds[k] for k in KINDS if report.kinds[k]} | {"jobs": report.jobs}
     store.record_host(session, fetched.host, counts, fetched.error)
