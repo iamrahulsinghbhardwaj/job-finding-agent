@@ -11,7 +11,8 @@ from sqlalchemy import select, text, update
 from sqlalchemy.orm import Session
 
 from jobagent.core.settings import Settings
-from jobagent.db import digest_items, outreach, repo, signals
+from jobagent.core.timing import StepTimer
+from jobagent.db import digest_items, outreach, repo, run_times, signals
 from jobagent.db import suggest as store
 from jobagent.db.models import Company, DigestItem, Job, Run, Signal, Source
 from jobagent.db.suggest import CachedFit
@@ -756,3 +757,35 @@ def test_a_startups_bug_costs_a_warning_not_the_jobs(
     body = mailer.sent[0].get_body(preferencelist=("plain",))
     assert body is not None
     assert f"Warning: {run_module.STARTUPS_FAILED}" in body.get_content()
+
+
+def test_a_slow_run_is_a_warning_beside_the_others(
+    session: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_jobs(session, "1")
+
+    def broken(session: Session, **_: object) -> StartupLines:
+        raise AssertionError
+
+    monkeypatch.setattr(run_module, "startup_lines", broken)
+    mailer = FakeMailer()
+    run_id = repo.start_run(session)
+    session.commit()
+    times = iter([0.0])
+    clock = run_times.RunClock(StepTimer(lambda: next(times, 1000.0)))
+    run_module.start_clock(session, clock)
+    _, code = digest_step(
+        session,
+        PROFILE,
+        run_id=run_id,
+        settings=settings,
+        dry_run=False,
+        clock=clock,
+        mailer_factory=lambda _: mailer,
+    )
+    assert code == 0
+    body = mailer.sent[0].get_body(preferencelist=("plain",))
+    assert body is not None
+    assert "Warning: This run used about 17 of its 20 minutes." in body.get_content()
+    assert f"Warning: {run_module.STARTUPS_FAILED}" in body.get_content()
+    assert clock.warned

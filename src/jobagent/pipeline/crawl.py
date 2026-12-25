@@ -47,6 +47,7 @@ from jobagent.core.models import (
     SourceStatus,
     Tier,
 )
+from jobagent.core.timing import StepTimer
 from jobagent.db import repo
 from jobagent.db import startup_boards as board_store
 from jobagent.db.startup_boards import StartupBoard
@@ -143,8 +144,11 @@ async def crawl(
     build: BuildSource = build_source,
     source_timeout: float = SOURCE_TIMEOUT,
     startups: StartupCrawl | None = None,
+    timer: StepTimer | None = None,
 ) -> CrawlResult:
     """Run one crawl. Commits as it goes (the Run row, then each source, then the counts)."""
+    timer = timer or StepTimer()
+    started = timer.now()
     run_id = repo.start_run(session)
     source_ids = repo.sync_registry(session, companies)
     outcomes: list[SourceOutcome] = []
@@ -169,6 +173,8 @@ async def crawl(
         for b in (startups.boards if startups else ())
     ]
     session.commit()
+    timer.add("crawl prepare", timer.now() - started)
+    started = timer.now()
 
     registry_fetch = asyncio.gather(
         *(
@@ -185,6 +191,8 @@ async def crawl(
         source_timeout=source_timeout,
     )
     fetched, startup_fetched = await asyncio.gather(registry_fetch, startup_fetch)
+    timer.add("crawl fetch", timer.now() - started)
+    started = timer.now()
 
     new_ids: set[int] = set()
     jobs: list[CrawledJob] = []
@@ -214,6 +222,7 @@ async def crawl(
     counts = {o.source: o.counts() for o in outcomes + startup_outcomes}
     repo.finish_run(session, run_id, counts)
     session.commit()
+    timer.add("crawl store", timer.now() - started)
     return CrawlResult(
         run_id=run_id,
         outcomes=outcomes,

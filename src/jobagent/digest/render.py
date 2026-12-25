@@ -5,9 +5,11 @@ or external CSS. Autoescape is on: titles and reasons are untrusted text. Links 
 data (DigestLine.url), never from the LLM.
 """
 
+import re
 from pathlib import Path
 
 from jinja2 import Environment, PackageLoader, StrictUndefined
+from markupsafe import Markup, escape
 
 from jobagent.digest.select import CompanyLine, Digest, DigestLine, RoleNews, Section
 
@@ -25,6 +27,22 @@ _ENV = Environment(
     lstrip_blocks=True,
     keep_trailing_newline=True,
 )
+
+
+_ADDRESS = re.compile(r"(https://\S+)")
+
+
+def link_addresses(text: str) -> Markup:
+    """Our own warning text, escaped, with its full https:// addresses tappable (a bare "example.com" in a
+    sentence stays text)."""
+    parts = _ADDRESS.split(text)  # odd parts are the addresses
+    return Markup("").join(
+        Markup('<a href="{0}" style="color:#92400e;">{0}</a>').format(part) if i % 2 else escape(part)
+        for i, part in enumerate(parts)
+    )
+
+
+_ENV.filters["link_addresses"] = link_addresses
 
 
 def badge_color(fit: str) -> str:

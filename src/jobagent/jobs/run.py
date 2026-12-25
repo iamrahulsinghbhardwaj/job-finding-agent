@@ -55,8 +55,9 @@ from jobagent.core.registry import (
     load_yc_directory,
 )
 from jobagent.core.settings import Settings
+from jobagent.core.timing import StepTimer
 from jobagent.core.tokens import Tokenizer, TokenizerError, ensure_encoding_file, load_tokenizer
-from jobagent.db import repo
+from jobagent.db import repo, run_times
 from jobagent.db import startup_boards as board_store
 from jobagent.db import yc_jobs as yc_store
 from jobagent.db.session import make_engine
@@ -79,6 +80,8 @@ from jobagent.pipeline.rank import DEFAULT_TOKEN_BUDGET, RankRun, rank_survivors
 from jobagent.pipeline.signals import detect as detect_signals
 from jobagent.pipeline.suggest import DEFAULT_TOKEN_BUDGET as SUGGEST_TOKEN_BUDGET
 from jobagent.pipeline.suggest import suggest_today
+
+log = logging.getLogger(__name__)
 
 COLUMNS = ("company", "sources", "fetched", "new", "errors", "unknown_loc")
 FILTER_COLUMNS = ("company", "jobs", "passed", "passed_new")
@@ -505,25 +508,36 @@ async def _run(
     boards: BoardStep | None = None,
     startup: StartupStep | None = None,
     yc_jobs: YcJobsStep | None = None,
+    timer: StepTimer | None = None,
 ) -> RunOutput:
+    timer = timer or StepTimer()
     async with PoliteClient() as http:  # open for the whole run: ranking may call get_details
-        yc_note = await _yc_step(session, http, yc)
-        board_note = await _board_step(session, http, boards)
-        startups, startup_note = _startup_crawl(session, startup)
-        yc_plan, yc_jobs_note = _yc_jobs_plan(session, yc_jobs)
+        with timer.step("yc directory"):
+            yc_note = await _yc_step(session, http, yc)
+        with timer.step("board detection"):
+            board_note = await _board_step(session, http, boards)
+        with timer.step("crawl prepare"):
+            startups, startup_note = _startup_crawl(session, startup)
+            yc_plan, yc_jobs_note = _yc_jobs_plan(session, yc_jobs)
         startup_spec = specs.get(Tier.T1_STARTUP) or SearchSpec(keywords=[], countries=[])
-        result, yc_fetched = await asyncio.gather(  # another host: the YC pages load while boards do
-            crawl(session, companies, specs, http=http, startups=startups),
-            _yc_jobs_fetch(yc_plan, startup_spec, http),
-        )
-        result, yc_companies, yc_jobs_note = _yc_jobs_store(
-            session, result, yc_plan, yc_fetched, yc_jobs_note
-        )
+        yc_pages = asyncio.create_task(_yc_jobs_fetch(yc_plan, startup_spec, http))
+        try:  # another host: the YC pages load while boards do
+            result = await crawl(session, companies, specs, http=http, startups=startups, timer=timer)
+            with timer.step("yc pages wait"):
+                yc_fetched = await yc_pages
+        finally:
+            yc_pages.cancel()  # does nothing once it is done
+        with timer.step("yc pages store"):
+            result, yc_companies, yc_jobs_note = _yc_jobs_store(
+                session, result, yc_plan, yc_fetched, yc_jobs_note
+            )
+        filtering = timer.now()
         signal_note = signals_step(session)
         extra = startup_companies(startups)
         extra += [c for c in yc_companies if c.slug not in {k.slug for k in extra}]
         companies = companies + [c for c in extra if c.slug not in {k.slug for k in companies}]
         survivors, report, passed_new = filter_run(result, companies)
+        timer.add("signals and filter", timer.now() - filtering)
         output = RunOutput(
             result,
             survivors,
@@ -542,43 +556,46 @@ async def _run(
         ledger = LlmLedger()
         client = AsyncOpenAI(api_key=settings.require("openai_api_key"))
         try:
-            await ensure_encoding_file(http)
-            overrides = settings.profile_overrides_sas_url
-            profile = await ensure_profile(
-                session,
-                http=http,
-                client=client,
-                cv_url=settings.require("cv_blob_sas_url"),
-                model=settings.require("profile_model"),
-                overrides_url=overrides.get_secret_value() if overrides else None,
-                ledger=ledger,
-            )
-            session.commit()
-            tokenizer = load_tokenizer()
-            ranked = await rank_survivors(
-                session,
-                survivors,
-                {c.slug: c for c in companies},
-                sources=result.sources,
-                client=client,
-                profile=profile,
-                model=settings.require("rank_model"),
-                tokenizer=tokenizer,
-                token_budget=settings.rank_token_budget or DEFAULT_TOKEN_BUDGET,
-                ledger=ledger,
-                run_id=result.run_id,
-                options=RANK_OPTIONS,
-            )
-            session.commit()
-            suggest_note = await suggest_step(
-                session,
-                client=client,
-                profile=profile,
-                settings=settings,
-                tokenizer=tokenizer,
-                run_id=result.run_id,
-                rank_ledger=ledger,
-            )
+            with timer.step("profile"):
+                await ensure_encoding_file(http)
+                overrides = settings.profile_overrides_sas_url
+                profile = await ensure_profile(
+                    session,
+                    http=http,
+                    client=client,
+                    cv_url=settings.require("cv_blob_sas_url"),
+                    model=settings.require("profile_model"),
+                    overrides_url=overrides.get_secret_value() if overrides else None,
+                    ledger=ledger,
+                )
+                session.commit()
+            with timer.step("ranking"):
+                tokenizer = load_tokenizer()
+                ranked = await rank_survivors(
+                    session,
+                    survivors,
+                    {c.slug: c for c in companies},
+                    sources=result.sources,
+                    client=client,
+                    profile=profile,
+                    model=settings.require("rank_model"),
+                    tokenizer=tokenizer,
+                    token_budget=settings.rank_token_budget or DEFAULT_TOKEN_BUDGET,
+                    ledger=ledger,
+                    run_id=result.run_id,
+                    options=RANK_OPTIONS,
+                )
+                session.commit()
+            with timer.step("suggestions"):
+                suggest_note = await suggest_step(
+                    session,
+                    client=client,
+                    profile=profile,
+                    settings=settings,
+                    tokenizer=tokenizer,
+                    run_id=result.run_id,
+                    rank_ledger=ledger,
+                )
         except RANK_ERRORS as exc:
             session.rollback()
             return _with(output, ledger=ledger, rank_note=f"ranking failed: {exc}")
@@ -681,25 +698,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         companies = [c for c in companies if c.slug in args.company]
 
     configure_logging()
+    clock = run_times.RunClock(StepTimer())
     engine = make_engine(settings.require("database_url"))
     digest_lines: list[str] = []
     digest_code = 0
+    time_lines: list[str] = []
     try:
         with Session(engine) as session:
             partial = bool(args.company)
+            if not args.dry_run and not partial:
+                start_clock(session, clock)
             yc = yc_step(yc_config, all_companies, dry_run=args.dry_run, partial=partial)
             boards = board_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
             startup = startup_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
             yc_jobs = yc_jobs_step(all_companies, dry_run=args.dry_run, partial=partial)
-            output = asyncio.run(_run(session, companies, specs, settings, yc, boards, startup, yc_jobs))
+            output = asyncio.run(
+                _run(session, companies, specs, settings, yc, boards, startup, yc_jobs, clock.timer)
+            )
             if output.profile is not None:
-                digest_lines, digest_code = digest_step(
-                    session,
-                    output.profile,
-                    run_id=output.crawl.run_id,
-                    settings=settings,
-                    dry_run=args.dry_run,
-                )
+                with clock.timer.step("digest"):
+                    digest_lines, digest_code = digest_step(
+                        session,
+                        output.profile,
+                        run_id=output.crawl.run_id,
+                        settings=settings,
+                        dry_run=args.dry_run,
+                        clock=clock,
+                    )
+            time_lines = finish_clock(session, clock)
     finally:
         engine.dispose()
     for note in (output.yc_note, output.board_note, output.startup_note, output.yc_jobs_note):
@@ -715,12 +741,41 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(output.suggest_note)
     if digest_lines:
         print("\n" + "\n".join(digest_lines))
+    print("\n" + "\n".join(time_lines))
     code = digest_code
     if output.rank_note:
         print(f"\n{output.rank_note}", file=sys.stderr)
         code = max(code, 1 if output.rank_note.startswith("ranking failed") else 0)
     final_ping(code, dry_run=args.dry_run, settings=settings)  # the very last step
     return code
+
+
+TIMES_FAILED = "run times: could not be recorded"
+
+
+def start_clock(session: Session, clock: run_times.RunClock) -> None:
+    """This run's row in the run-time history; a failure is a note in the summary, never the run's."""
+    try:
+        row_id = run_times.start(session)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        log.warning("%s (%s)", TIMES_FAILED, type(exc).__name__)
+        clock.failed = True
+        return
+    clock.row_id = row_id
+
+
+def finish_clock(session: Session, clock: run_times.RunClock) -> list[str]:
+    """Close the row; the summary's time line, and a note when the row could not be written."""
+    lines = [clock.timer.summary()] + ([TIMES_FAILED] if clock.failed else [])
+    try:
+        run_times.finish(session, clock)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        lines.append(f"{TIMES_FAILED} ({type(exc).__name__})")
+    return lines
 
 
 def final_ping(code: int, *, dry_run: bool, settings: Settings) -> bool | None:
@@ -750,7 +805,11 @@ STARTUPS_FAILED = "Hot signals and Take your shot could not be built in this run
 
 
 def next_digest(
-    session: Session, profile: ProfileSync, settings: Settings, now: datetime
+    session: Session,
+    profile: ProfileSync,
+    settings: Settings,
+    now: datetime,
+    clock: run_times.RunClock | None = None,
 ) -> tuple[Digest | None, list[str]]:
     """The digest to send now, and counts-only lines about its startups. A bug in the startup sections
     must not cost the jobs: it is a line in the run summary and a warning in the email (a footer bug: the
@@ -758,6 +817,12 @@ def next_digest(
     lines: list[str] = []
     warnings: tuple[str, ...] = ()
     startups, footer = StartupLines(), None
+    try:
+        slow = run_times.warning(session, clock or run_times.RunClock(StepTimer()), now)
+        warnings += (slow,) if slow else ()
+    except Exception as exc:
+        session.rollback()
+        lines.append(f"run times: warning failed ({type(exc).__name__})")
     jobs = select_digest(session, profile.effective_hash, now.date())  # the job sections alone
     try:
         startups = startup_lines(
@@ -770,7 +835,7 @@ def next_digest(
     except Exception as exc:  # the type only: a message can quote values
         session.rollback()
         lines.append(f"startup sections: failed ({type(exc).__name__})")
-        warnings = (STARTUPS_FAILED,)
+        warnings += (STARTUPS_FAILED,)
     try:
         footer = footer_text(profile.profile, profile.cv_updated, now.date())
     except Exception as exc:
@@ -801,13 +866,14 @@ def digest_step(
     run_id: int,
     settings: Settings,
     dry_run: bool,
+    clock: run_times.RunClock | None = None,
     mailer_factory: MailerFactory = GmailMailer.from_settings,
 ) -> tuple[list[str], int]:
     """Build the digest, write out/digest.html, and (unless dry_run) send it exactly once.
     Returns lines to print (counts only) and an exit code (1 when a send failed or cannot run)."""
     now = now_utc()
     if dry_run:
-        digest, notes = next_digest(session, profile, settings, now)
+        digest, notes = next_digest(session, profile, settings, now, clock)
         if digest is None:
             return [*notes, "digest: no new jobs, no digest"], 0
         counts, path = write_and_count(digest)
@@ -815,7 +881,7 @@ def digest_step(
 
     missing = missing_gmail_settings(settings)
     if missing:
-        digest, notes = next_digest(session, profile, settings, now)
+        digest, notes = next_digest(session, profile, settings, now, clock)
         written = " ({} -> {})".format(*write_and_count(digest)) if digest else ""
         return [f"digest not sent: missing {', '.join(missing)}{written}", *notes], 1
 
@@ -831,7 +897,7 @@ def digest_step(
     if settled.errors:
         lines += [f"digest reconcile failed, jobs held back: {e}" for e in settled.errors]
         code = 1
-    digest, notes = next_digest(session, profile, settings, now)
+    digest, notes = next_digest(session, profile, settings, now, clock)
     lines += notes
     if digest is None:
         return [*lines, "digest: no new jobs, no email"], code

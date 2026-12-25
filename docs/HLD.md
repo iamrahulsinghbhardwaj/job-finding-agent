@@ -286,6 +286,8 @@ One HTML email per run, ordered by how hard each role is to get and how much it 
 
 Each job line: score badge · job code · company · title · location · required experience · pay (the board's own pay text, else the structured yearly salary, e.g. "£90K–£150K") · days since posted · one-line reason · Apply link.
 
+**Slow runs:** a run that passes 16 of its 20 minutes, or never finishes, is one line in the warnings box: its own email if there is one, else the next email sent, and once only. Each full sending run records its time and slowest step in `ingest_run` (name `run_time`, `db/run_times.py`). A failure before the process starts (install, migration) leaves no row and is not reported this way. The run summary shows the time of every step, and each step is logged as it ends.
+
 **Warnings** appear above the sections of the next digest sent (Brick 27): the YC directory blocked for 3 runs in a row (it skips every run after a block until `--unblock`, so the runs started since the block are counted), and the YC job pages host blocked 3 runs in a row. A warning alone sends no email.
 
 **Startup companies (Brick 29)** (`digest/startups.py`):
