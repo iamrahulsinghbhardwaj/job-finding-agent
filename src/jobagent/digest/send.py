@@ -3,8 +3,8 @@
 1. reconcile(): runs left in "sending" (the process stopped mid-send) are looked up in Gmail:
    by our Message-ID first, else by the subject token "[r<run id>]" within +/-1 h of the attempt.
    Found -> "sent" (never resent). Not found -> "failed" (its jobs go out again).
-2. deliver(): record the run's job ids and numbered companies with status "sending" and COMMIT,
-   then send, then mark "sent" (with Gmail's id) or "failed", and commit again.
+2. deliver(): record the run's job ids, numbered companies and reported replies with status
+   "sending" and COMMIT, then send, then mark "sent" (with Gmail's id) or "failed", and commit again.
 Jobs of "sent" runs never go out again, nor jobs of runs still "sending" (repo.held_job_ids); a
 "failed" run's jobs appear in the next digest with anything new: one email, nothing lost, nothing
 duplicated.
@@ -18,7 +18,7 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
-from jobagent.db import digest_items, repo
+from jobagent.db import commands, digest_items, repo
 from jobagent.digest.gmail import Mailer, MailError, build_message, new_message_id, subject_token
 from jobagent.digest.render import render_digest, render_text
 from jobagent.digest.select import Digest
@@ -94,6 +94,7 @@ def deliver(session: Session, digest: Digest, *, run_id: int, to: str, mailer: M
     )
     repo.begin_digest(session, run_id, digest.job_ids, message_id)
     digest_items.record_items(session, run_id, digest.items)
+    commands.mark_reported(session, digest.replies.command_ids, run_id)
     session.commit()  # the record exists before anything leaves
     try:
         gmail_id = mailer.send(message.as_bytes())

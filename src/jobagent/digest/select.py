@@ -152,6 +152,40 @@ def _plural(n: int, one: str, many: str) -> str:
 
 
 @dataclass(frozen=True)
+class ReplyLine:
+    """What happened to one reply command (digest/replies.py). My own text and company names: escaped."""
+
+    ok: bool
+    text: str
+    typed: str | None = None  # the line I wrote; None: the whole reply was refused
+    closes: bool = False  # it closed a company (skip, snooze)
+    email: str | None = None  # errors: the digest I replied to, "Sat 26 Dec morning email"
+
+
+@dataclass(frozen=True)
+class ReplyBlock:
+    lines: tuple[ReplyLine, ...] = ()
+    command_ids: tuple[int, ...] = ()  # the replies it reports, recorded before sending
+
+    @property
+    def title(self) -> str:
+        """ "Your commands (2 applied, 1 not applied)"; a zero is left out."""
+        applied = sum(1 for line in self.lines if line.ok)
+        failed = len(self.lines) - applied
+        counts = [f"{n} {name}" for n, name in ((applied, "applied"), (failed, "not applied")) if n]
+        return f"Your commands ({', '.join(counts)})"
+
+    @property
+    def closes(self) -> bool:
+        return any(line.closes for line in self.lines)
+
+    @property
+    def fixable(self) -> bool:
+        """Whether an error names the email to answer again."""
+        return any(line.email for line in self.lines)
+
+
+@dataclass(frozen=True)
 class Digest:
     sections: list[Section]
     subject: str
@@ -161,6 +195,7 @@ class Digest:
     shots: tuple[CompanyLine, ...] = ()
     footer: str | None = None  # private: the email only, never logged
     commands: bool = False  # show the reply-command hints
+    replies: ReplyBlock = ReplyBlock()  # opens the email; alone it never makes one
 
     @property
     def numbered(self) -> tuple[tuple[int, CompanyLine], ...]:
@@ -234,6 +269,7 @@ def select_digest(
     shots: Sequence[CompanyLine] = (),
     footer: str | None = None,
     commands: bool = False,
+    replies: ReplyBlock = ReplyBlock(),
 ) -> Digest | None:
     """The next digest, or None when there is nothing new to send (no job and no company)."""
     emailed = emailed_job_ids(session)
@@ -246,6 +282,7 @@ def select_digest(
         shots=shots,
         footer=footer,
         commands=commands,
+        replies=replies,
     )
 
 
@@ -258,6 +295,7 @@ def build_digest(
     shots: Sequence[CompanyLine] = (),
     footer: str | None = None,
     commands: bool = False,
+    replies: ReplyBlock = ReplyBlock(),
 ) -> Digest | None:
     """Pure: qualified rows -> sections, merged and ordered; None when empty."""
     by_section: dict[str, list[DigestRow]] = {name: [] for name in SECTIONS}
@@ -273,7 +311,7 @@ def build_digest(
     if not sections and not companies:
         return None
     subject = subject_for(sections, len(shots), len(hot))
-    return Digest(sections, subject, today, warnings, tuple(hot), tuple(shots), footer, commands)
+    return Digest(sections, subject, today, warnings, tuple(hot), tuple(shots), footer, commands, replies)
 
 
 def subject_for(sections: Sequence[Section], shots: int = 0, hot: int = 0) -> str:

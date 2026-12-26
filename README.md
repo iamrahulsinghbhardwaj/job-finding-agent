@@ -71,7 +71,8 @@ flowchart LR
 
 The digest is sent **from a dedicated bot Gmail account** to your personal address (`DIGEST_TO`).
 The bot's token has two scopes only: `gmail.send` and `gmail.readonly` (used to check, after an
-interrupted run, whether a digest already went out, so nothing is ever sent twice).
+interrupted run, whether a digest already went out, so nothing is ever sent twice, and to read your
+reply commands).
 
 1. **Create the bot account**: a new Gmail address used only for sending the digest.
 2. **Google Cloud project**: at console.cloud.google.com, create a project (signed in as the bot),
@@ -108,7 +109,13 @@ Two workflows in `.github/workflows/`:
 `GMAIL_REFRESH_TOKEN`, `DIGEST_TO`; optional: `PROFILE_OVERRIDES_SAS_URL`, `HEALTHCHECK_URL`.
 
 **Variables** (same page, *Variables* tab; not secret): `RANK_MODEL`, `PROFILE_MODEL`; optional:
-`RANK_TOKEN_BUDGET`, `SUGGEST_ENABLED`, `COMMANDS_ENABLED`; and `JOBAGENT_ENABLED`.
+`RANK_TOKEN_BUDGET`, `SUGGEST_ENABLED`, `COMMANDS_ENABLED` (reply commands are on unless this is `false`);
+and `JOBAGENT_ENABLED`.
+
+**Reply commands.** Reply to a digest from the `DIGEST_TO` address, above the quoted email, one command per
+line: `draft 2`, `skip 3 stack` (or `domain`, `stage`, `location`), `snooze 1`, `sent 2`, `replied 2`. The
+number is the company's number in the email you reply to. The next run applies them, and the next digest
+opens with the results.
 
 **Switching it on.** Timer runs (the Logic App) do nothing until the variable `JOBAGENT_ENABLED` is
 `true`; setting it to `false` stops them. Set it only after the first digest has been checked by hand

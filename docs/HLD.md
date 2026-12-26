@@ -251,7 +251,7 @@ The overrides file's `extra_domains` adds domains to the CV's (never replacing t
 
 "Engineering" is the filter's title rule (an engineering word, no excluded word), not fit. A new posting is one stored by a run after the board's first crawl (`source.first_crawl_run_id`): what a board lists the first time we read it was already open. Each signal is stored once per (company, kind, dedupe key). News signals (`funding`, `launch`) are v2.
 
-**Learning loop.** "draft" = strong positive; "skip N reason" down-weights that reason (stack, domain, stage, location); a reply from a founder is the strongest signal. Weights are plain, editable values, never a black box.
+**Learning loop.** "draft" = strong positive; "skip N reason" down-weights that reason (stack, domain, stage, location); a reply from a founder is the strongest signal. Since Brick 30 the commands and reasons are stored; the weights do not change yet (v2). Weights are plain, editable values, never a black box.
 
 ---
 
@@ -297,7 +297,7 @@ Each job line: score badge · job code · company · title · location · requir
 - **Shown once:** a company counts as shown when a sent (or still unsettled) run numbered it; a failed send shows everything again. A line prints all of the company's fresh signals, also under Take your shot, so each signal is seen once (except one held back because its role was closed when the line was shown). Nothing else is stored.
 - **Take your shot:** today's (IST) suggestions still `suggested` and not shown yet: the first digest sent that day, or the evening one when the morning send failed or had no suggestions. Absent while `SUGGEST_ENABLED` is off.
 - **Hot signals:** a role signal counts only while its job, or the board job it was merged into, is active. The role must also pass the normal job filter, first engineering posts included, not be in the same email's job sections, not have been emailed as a job already, and not be ranked Low for the current profile (unranked may stay); a company left without news is not shown; a later role that fits has its own `new_role` signal. A company whose every opening says "No sponsorship" is left out (the suggester's rule). At most 3 roles per company, then "+N more". A company I closed (skip, snooze, contact) stays hidden while it cools off; a suggestion that expired unanswered does not hide one. Over the cap, companies wait for the next digest; the run summary counts them. A whole batch starts on one day, so a company whose only news is `new_batch` comes after all the others and takes at most 2 of the 5 places; at two emails a day that is at most 28 companies of a batch in its 7 days, the rest are never shown. The most useful come first: a suitable open role (passes my filter and is not ranked Low for the current profile), then hiring (`is_hiring`), then India or remote (YC's regions or a job's label), then the best cached fit, then id. A company whose known openings all fail my filter (interns, co-ops, other fields) goes after all of these, even when hiring; one with no known opening does not. A new-batch company whose every opening says "No sponsorship" is left out, even one in a region open to me. A team size of 0 (YC's blank) or unknown is never printed, in either section.
-- **Command hints** only when `COMMANDS_ENABLED` is true (default off; the reply parser turns it on).
+- **Command hints** unless `COMMANDS_ENABLED` is `false`.
 - A digest with only startups is sent. If these sections cannot be built, the jobs still go out, with a warning.
 
 **Footer** (email only, never logged): "Matched against: <current title> at <company> · <top 3 domains> · CV updated <date>", plus "check your CV" when the file is over 90 days old. The date is the CV file's Last-Modified; left out when unreadable.
@@ -306,7 +306,27 @@ Each job line: score badge · job code · company · title · location · requir
 
 Subject carries the counts, e.g. "14 new: 8 Tier 1, 6 Startup · 5 to reach out to · 3 startups with news" (Take your shot, then Hot signals). No new jobs or startups → no email.
 
-**Actions are reply commands**, e.g. `draft 2`, `skip 3 stack`, `snooze 1`; `confirm 4 t1_startup` is v2. The next run reads replies from Gmail, so the learning loop needs no server and hosting stays free.
+**Actions are reply commands**, one per line, e.g. `draft 2`, `skip 3 stack`, `snooze 1`; `confirm 4 t1_startup` is v2. The next run reads replies from Gmail, so the learning loop needs no server and hosting stays free.
+
+**Reply commands (Brick 30)** (`pipeline/commands.py`, `pipeline/reply_text.py`, `db/commands.py`):
+
+- **Reading:** the first step of every full sending run (not a dry run, not `--company`), from the bot inbox. Only an exact From match with `DIGEST_TO` plus Gmail's own DKIM pass counts; rejects are counted. An unverified reply that claims to be from me is told once in the digest. The search asks only for mail from `DIGEST_TO`, so a reply from another account is not seen at all. Out-of-office replies are ignored.
+- **Which digest:** a number belongs to the digest replied to: by our Message-ID (In-Reply-To, References), else Gmail's thread, else the subject token `[r57]`. Never the latest one; one of our ids that the database does not know is refused.
+- **Only my new lines**, above the quote: quoted text and signatures are left out (Gmail web, iOS, Android, Apple Mail, Outlook). A line that looks like a command but is wrong gets its own error; the others apply; other text is ignored.
+- **Once:** one transaction per Gmail message holds its row, its effects and its results. A crash leaves nothing and the next run applies it whole. A message that fails is tried again every run for 14 days.
+
+| Command | Effect | Refused when |
+| --- | --- | --- |
+| `draft N` | Opens a `suggested` row if there is none and sets `draft_requested_at`; it waits there (never expires) for Bricks 31 and 32 | already drafted or contacted; closed by me and cooling off |
+| `skip N [reason]` | Closes, 60 days. Reason (stack, domain, stage, location) kept in `parsed_json` for the v2 weights | never; already closed is said |
+| `snooze N` | Closes, 30 days; 60 when I already contacted them | never; already closed is said |
+| `sent N` | drafted -> sent | no draft, or already sent |
+| `replied N` | sent or followed_up -> replied | not sent |
+
+- A skip or snooze hides the company from Hot signals and suggestions; its jobs still show in the job sections (the block says so).
+- **"Your commands"** opens the next digest: errors first (the typed line and the email it answered), then what was applied. It waits while there is no digest, alone it sends none, and a failed send shows it again (`command.reported_run_id`).
+- If reading fails, the run goes on and its summary says so; 3 failed runs in a row are a digest warning (`ingest_run` name `reply_commands`).
+- New commands, also on a job code (`J482`), are entries in the `COMMANDS` table; the parser does not change.
 
 ---
 
@@ -322,9 +342,9 @@ The tables live in one Postgres database; the company row is the hub everything 
 | Ranking | job_id, model, score, fit, reason, ranked_at | One row per job per profile version |
 | Signal | id, company_id, kind (new_batch / first_eng_post / team_growth / new_role / funding / launch), occurred_at, detail, url, dedupe_key | Drives Hot signals and suggestions. Unique on (company_id, kind, dedupe_key): batch / job id / "to:<size reached>" / url |
 | Company size | id, company_id, team_size, observed_at | A row when a size is first seen and each time it changes (YC run); team_growth reads the size stored 30+ days ago |
-| Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed / expired), gmail_draft_id, brief_json, score_json, drafted_at, followed_up_at, last_action_at, cool_off_until, created_at | One open row per company (partial unique index); drafts only; the daily cap counts first drafts and follow-ups |
+| Outreach | id, company_id, status (suggested / drafted / sent / followed_up / replied / closed / expired), gmail_draft_id, brief_json, score_json, drafted_at, followed_up_at, draft_requested_at, last_action_at, cool_off_until, created_at | One open row per company (partial unique index); drafts only; the daily cap counts first drafts and follow-ups |
 | Company fit | company_id, effective_profile_hash, model, fit, why_you, angle, signal_watermark, scored_at | The suggester's LLM fit, reused for 30 days unless a newer signal or another profile |
-| Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error | Reply commands; unique per Gmail message, so applied once |
+| Command | id, gmail_message_id, raw_text, parsed_json, received_at, applied_at, error, reported_run_id | One reply with all its commands; unique per Gmail message, so applied once. reported_run_id: the run whose digest showed the results |
 | Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its company (jobs use their own code); unique per (run_id, number). Also says which companies were shown, and when |
 | Run | id, started_at, finished_at, per_source_counts (JSON), emailed_job_ids, cost_usd | Idempotency + observability |
 | Board check | id, company_id (unique), outcome (found / not_found / mismatch / blocked / failed / not_started / stale), platform, tenant, checked_at, retry_after, attempts, error | Last board-detection outcome per startup; drives the daily cap and retries |
@@ -379,9 +399,9 @@ Python, free tiers only, public repo. At this scale one async process per run re
 ```
 core/        models, contracts, config
 adapters/    greenhouse, lever, ashby, eightfold, amazon, google, ...
-pipeline/    normalize, dedupe, filter, rank
+pipeline/    normalize, dedupe, filter, rank, reply commands
 agents/      discovery, research, suggester
-digest/      templates, send, reply-command parser
+digest/      templates, send
 jobs/        entry points run by GitHub Actions
 tests/       adapter contract tests against recorded responses
 companies.yaml   the registry seed (tiers set by me)
@@ -509,3 +529,4 @@ Detailed tasks: [TODO.md](../TODO.md).
 | YC job pages (17 Dec 2026) | Every hiring startup's public YC jobs page (embedded JSON), 80 pages (120 until 26 Dec 2026) and 20 job pages a run inside 240 s, run beside the crawl. Not read in 48 h first, no-board companies first, oldest first. 404 x3: stopped until is_hiring changes; 403 / challenge / login wall / robots.txt: host stopped for the run, digest warning after 3 runs in a row. YC duplicates merge into the board job (company + canonical title + country), filling only its empty fields; a merge never makes a job new or re-sends it. Structured salary (YC, Ashby tiers, Lever) shown when the board has no pay text |
 | Startup board crawl (14 Dec 2026) | 150 boards a run, oldest-crawled first, 300 s, one worker per platform host (all Ashby boards share one API host and its rate limit). Gone or another company 3 runs in a row: stale and back to detection; 403: blocked, host stopped. Workplace type, pay text and secondary locations stored for display only, never in identity, country, filters or dedupe. Ranking budget: companies.yaml jobs, then startup jobs that can be applied to, then the rest. Startup jobs are not emailed until the Open roles section (Brick 26) |
 | Cron backup (3 Dec 2026) | Removed cron backup: it hid Logic App failures from the health check. The keep-alive workflow went with it (nothing scheduled left to pause) |
+| Reply commands (26 Dec 2026) | On by default (`COMMANDS_ENABLED=false` switches them off). Read at the start of every full sending run. A skip or snooze hides the company from Hot signals and suggestions, not its jobs. Two numbers on one line is an error, never a guess. `snooze` after a contact is 60 days, like a skip |

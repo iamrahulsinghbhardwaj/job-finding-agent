@@ -1,10 +1,12 @@
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic import HttpUrl
 
 from jobagent.core.models import Company, Platform, RawJob, SourceConfig, Tier
+from jobagent.jobs import run as run_module
 from jobagent.jobs.run import format_filter, format_summary, main, run_filter
 from jobagent.pipeline.crawl import CrawledJob, CrawlResult, SourceOutcome
 from jobagent.pipeline.normalize import NormalizeStats, normalize
@@ -122,3 +124,27 @@ def test_filter_summary_counts_per_company_and_top_reasons() -> None:
         "  excluded:staff    1",
         "  location          1",
     ]
+
+
+@pytest.mark.parametrize(("args", "read"), [([], 1), (["--dry-run"], 0), (["--company", "stripe"], 0)])
+def test_only_a_full_sending_run_reads_replies_and_before_the_crawl(
+    args: list[str], read: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    order: list[str] = []
+
+    class StopError(Exception):
+        pass
+
+    async def crawl_starts(*_: object) -> None:
+        order.append("crawl")
+        raise StopError
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/none")
+    monkeypatch.setattr(run_module, "Session", MagicMock())
+    monkeypatch.setattr(run_module, "make_engine", MagicMock())
+    monkeypatch.setattr(run_module, "start_clock", lambda *_: None)
+    monkeypatch.setattr(run_module, "commands_step", lambda *_: order.append("replies"))
+    monkeypatch.setattr(run_module, "_run", crawl_starts)
+    with pytest.raises(StopError):
+        main(["--path", REGISTRY, *args])
+    assert order == ["replies"] * read + ["crawl"]

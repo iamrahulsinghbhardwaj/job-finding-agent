@@ -74,3 +74,12 @@ def test_empty_line_in_dotenv_counts_as_unset() -> None:
     settings = Settings()
     assert settings.cv_blob_sas_url is None
     assert settings.rank_model == "gpt-5.4-nano"
+
+
+@pytest.mark.parametrize(("value", "on"), [(None, True), ("", True), ("true", True), ("false", False)])
+def test_reply_commands_are_on_unless_switched_off(
+    monkeypatch: pytest.MonkeyPatch, value: str | None, on: bool
+) -> None:
+    if value is not None:
+        monkeypatch.setenv("COMMANDS_ENABLED", value)
+    assert Settings().commands_on is on

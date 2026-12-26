@@ -30,6 +30,7 @@ IST = ZoneInfo("Asia/Kolkata")
 
 # Step names as the timer records them -> plain words for the email
 PLAIN = {
+    "reply commands": "reading your reply commands",
     "yc directory": "reading the YC directory",
     "board detection": "looking for new company boards",
     "crawl prepare": "preparing the crawl",

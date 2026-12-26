@@ -11,12 +11,14 @@ from pathlib import Path
 from jinja2 import Environment, PackageLoader, StrictUndefined
 from markupsafe import Markup, escape
 
-from jobagent.digest.select import CompanyLine, Digest, DigestLine, RoleNews, Section
+from jobagent.digest.select import CompanyLine, Digest, DigestLine, ReplyBlock, RoleNews, Section
 
 OUT_PATH = Path("out/digest.html")  # gitignored
 CLIP_BYTES = 100 * 1024  # Gmail hides the rest of an email over about 102 KB
 CLIP_NOTE = 'This email is long: Gmail may cut it off. Tap "View entire message" at the end to see it all.'
-COMMAND_HINT = "Reply: draft N / skip N reason / snooze N"
+COMMAND_HINT = "Reply: draft N (saved, drafting not built yet) / skip N reason / snooze N"
+CLOSED_NOTE = "Closed: not in Hot signals or Take your shot until then. New jobs there still show."
+REPLY_FIX = "Numbers belong to the email you replied to: send a fix as a reply to that same email."
 BADGE_COLORS = {"High": "#15803d", "Medium": "#b45309", "Low": "#71717a"}
 
 _ENV = Environment(
@@ -70,6 +72,7 @@ def place_text(line: DigestLine) -> str:
 def render_text(digest: Digest) -> str:
     """The plain-text part of the email: the same lines, no reasons for compact rows."""
     out = [digest.subject, f"Job digest, {digest.today:%a %d %b %Y}", ""]
+    out += _replies_text(digest.replies)
     out += [f"Warning: {warning}" for warning in digest.warnings]
     if digest.warnings:
         out.append("")
@@ -89,6 +92,18 @@ def render_text(digest: Digest) -> str:
     if digest.footer:
         out.append(digest.footer)
     return "\n".join(out) + "\n"
+
+
+def _replies_text(block: ReplyBlock) -> list[str]:
+    if not block.lines:
+        return []
+    out = [block.title, "=" * len(block.title)]
+    for line in block.lines:
+        where = f" ({line.email})" if line.email else ""
+        typed = f"{line.typed}{where}: " if line.typed else ""
+        out.append(f"{'Done' if line.ok else 'NOT applied'} - {typed}{line.text}")
+    notes = [CLOSED_NOTE] * block.closes + [REPLY_FIX] * block.fixable
+    return [*out, *notes, ""]
 
 
 def _section_text(section: Section) -> list[str]:
@@ -147,6 +162,8 @@ def _render_html(digest: Digest, *, clip_note: str | None) -> str:
         days_text=days_text,
         clip_note=clip_note,
         command_hint=COMMAND_HINT if digest.commands else None,
+        reply_fix=REPLY_FIX,
+        closed_note=CLOSED_NOTE,
     )
 
 
