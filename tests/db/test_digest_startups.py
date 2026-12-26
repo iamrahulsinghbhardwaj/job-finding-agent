@@ -168,7 +168,9 @@ def test_matching_roles_are_counted(session: Session) -> None:
     job_id = open_role(session, company, MORNING)
     open_role(session, company, MORNING, "unranked")
     ranking = {"job_id": job_id, "profile_version": 1, "effective_profile_hash": HASH, "model": "m"}
-    repo.upsert_rankings(session, [{**ranking, "score": 80, "fit": "High", "reason": "r"}])
+    ml = open_role(session, company, MORNING, "ml", title="Machine Learning Engineer")  # ranked, not wanted
+    rows = [{**ranking, "job_id": i, "score": 80, "fit": "High", "reason": "r"} for i in (job_id, ml)]
+    repo.upsert_rankings(session, rows)
     assert lines(session, MORNING).shots[0].roles == 1
 
 

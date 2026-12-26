@@ -45,7 +45,7 @@ from jobagent.db.suggest import CachedFit, OpenJob
 from jobagent.digest.render import days_text
 from jobagent.digest.select import CompanyLine, RoleNews, job_code, place_name, visa_now
 from jobagent.pipeline.filter import startup_job_passes
-from jobagent.pipeline.suggest import IST, clear_no, day_start, open_region
+from jobagent.pipeline.suggest import IST, clear_no, day_start, matching_roles, open_region
 from jobagent.pipeline.visa import INDIA_BASED, NO_SPONSORSHIP, REMOTE_OK
 
 HOT_DAYS = 7
@@ -305,7 +305,7 @@ def _shots(
             now,
             why_you=(row.score_json or {}).get("why_you"),
             angle=(row.score_json or {}).get("angle"),
-            roles=sum(1 for job in jobs.get(row.company_id, []) if job.ranked),
+            roles=len(matching_roles(jobs.get(row.company_id, []))),
         )
         for row in rows
     )

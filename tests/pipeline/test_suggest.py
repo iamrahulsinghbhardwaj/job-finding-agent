@@ -165,6 +165,13 @@ def test_roles_count_only_jobs_that_passed_my_filter() -> None:
     assert suggest.roles_part([job(), job()]) == 1.0
 
 
+def test_a_ranked_ml_engineer_job_is_no_matching_role() -> None:
+    """Ranked before the title rule existed: its ranking stays, but it is not a role I apply for."""
+    ml = OpenJob("Machine Learning Engineer", "IN", "Bengaluru", None, True)
+    assert suggest.roles_part([ml]) == 0.0
+    assert suggest.matching_roles([ml, job()]) == [job()]
+
+
 def test_pre_score_weights() -> None:
     assert RuleParts(1, 1, 1, 1).pre_score() == 1.0
     assert RuleParts(1, 0, 0, 0).pre_score() == 0.35

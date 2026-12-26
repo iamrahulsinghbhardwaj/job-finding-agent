@@ -97,7 +97,7 @@ TITLES: list[tuple[str, bool, str]] = [
     ("Software Engineer, Distributed Systems", True, "ok"),
     ("AI Engineer", True, "ok"),
     ("AI/ML Engineer", True, "ok"),
-    ("Machine Learning Engineer, Ranking", True, "ok"),
+    ("Machine Learning Engineer, Ranking", False, "excluded:machine learning engineer"),
     ("ML Infra Engineer", True, "ok"),
     ("Software Engineer, ML Infrastructure", True, "ok"),
     ("Software Engineer, Frontend", False, "title_yoe_unknown"),
@@ -139,7 +139,7 @@ TITLES: list[tuple[str, bool, str]] = [
         ("Firmware Engineer", "excluded:firmware"),
         ("Founding Engineer", None),
         ("Backend Engineer", None),
-        ("ML Engineer", None),
+        ("AI/ML Engineer", None),
         ("Systems Software Engineer, First Party Hardware", None),
     ],
 )
@@ -175,7 +175,7 @@ def test_title_rejection_hardware(title: str, reason: str | None) -> None:
         ("Backend Engineer, Spanish/English Bilingual", "excluded:language"),
         ("Senior Software Engineer, React Native (German market)", None),
         ("Senior Platform Engineer, Cloud Native - Polish team", None),
-        ("Senior ML Engineer, Japanese Speaker Recognition", None),
+        ("Senior AI Engineer, Japanese Speaker Recognition", None),
         ("Senior Backend Engineer, Spanish-Speaking Markets", None),
         ("Senior Backend Engineer, Bilingual Learning", None),
         ("Backend Engineer (English or French speaking)", None),
@@ -192,8 +192,70 @@ def test_title_rejection_placements_and_languages(title: str, reason: str | None
     assert title_rejection(title) == reason
 
 
+ML_TITLES: list[tuple[str, bool, str]] = [
+    # Machine Learning Engineer roles are not wanted, at any level
+    ("Machine Learning Engineer", False, "excluded:machine learning engineer"),
+    ("Senior Machine Learning Engineer", False, "excluded:machine learning engineer"),
+    ("Machine Learning Engineer II, Enki", False, "excluded:machine learning engineer"),
+    ("ML Engineer", False, "excluded:ml engineer"),
+    ("Senior ML Engineer", False, "excluded:ml engineer"),
+    ("Sr. ML Engineer", False, "excluded:ml engineer"),
+    ("Founding ML Engineer", False, "excluded:ml engineer"),
+    # words from another team or product do not save one
+    ("Machine Learning Engineer, Growth Platform", False, "excluded:machine learning engineer"),
+    ("Machine Learning Engineer, Monetization AI/ML", False, "excluded:machine learning engineer"),
+    # scientists stay out, as before
+    ("Research Scientist", False, "not_engineering"),
+    ("Data Scientist", False, "not_engineering"),
+    ("Senior Data Scientist", False, "not_engineering"),
+    # AI application work stays in
+    ("AI Engineer", True, "ok"),
+    ("Senior AI Engineer", True, "ok"),
+    ("Applied AI Engineer", True, "ok"),
+    ("Software Engineer, Applied AI", True, "ok"),
+    ("LLM Engineer", True, "ok"),
+    ("LLM/ML Engineer (Inference)", True, "ok"),
+    ("Machine Learning Engineer, LLMs", True, "ok"),
+    ("GenAI Engineer", True, "ok"),
+    ("Gen AI Engineer", True, "ok"),
+    ("Generative AI Engineer", True, "ok"),
+    ("AI Agent Engineer", True, "ok"),
+    ("Software Engineer, AI Agents", True, "ok"),
+    ("AI/ML Engineer", True, "ok"),
+    ("Senior AI / ML Engineer", True, "ok"),
+    ("AI/Machine Learning Engineer", True, "ok"),
+    ("ML/AI Engineer", True, "ok"),
+    ("AI and ML Engineer", True, "ok"),
+    ("AI & ML Engineer", True, "ok"),
+    ("AI and Machine Learning Engineer", True, "ok"),
+    # ML platform and infrastructure are backend work
+    ("ML Platform Engineer", True, "ok"),
+    ("Machine Learning Platform Engineer", True, "ok"),
+    ("ML Infrastructure Engineer", True, "ok"),
+    ("ML Infra Engineer", True, "ok"),
+    ("Senior Machine Learning Infrastructure Engineer", True, "ok"),
+    ("Machine Learning Engineer, ML Platform", True, "ok"),
+    ("ML Engineer, Platform", True, "ok"),
+    ("Machine Learning Engineer - Infrastructure", True, "ok"),
+    ("ML Engineer, Infra", True, "ok"),
+    ("ML Engineer, Training Infrastructure", True, "ok"),
+    ("Machine Learning Engineer II, Infrastructure", True, "ok"),
+    ("Staff ML Engineer, Infrastructure", False, "excluded:staff"),
+    ("Machine Learning Infra Engineer", True, "ok"),
+    # the AI words do not lift the other exclusions
+    ("Staff Applied AI Engineer", False, "excluded:staff"),
+    ("LLM Engineer Intern", False, "excluded:intern"),
+]
+
+
+@pytest.mark.parametrize("tier", [T1, START])
+@pytest.mark.parametrize(("title", "ok", "reason"), ML_TITLES)
+def test_ml_engineer_titles(title: str, ok: bool, reason: str, tier: Tier) -> None:
+    assert passes(job(title), company(tier)) == (ok, reason)
+
+
 @pytest.mark.parametrize(
-    "title", [t for t, _, _ in TITLES] + ["Founding Engineer", "Founding Engineer Co-op"]
+    "title", [t for t, _, _ in TITLES + ML_TITLES] + ["Founding Engineer", "Founding Engineer Co-op"]
 )
 @pytest.mark.parametrize("years", [(None, None), (2, None), (4, None), (5, 9), (8, None)])
 def test_a_stored_startup_job_gets_the_same_answer(title: str, years: tuple[int | None, int | None]) -> None:
@@ -469,6 +531,10 @@ def test_config_phrases_are_in_words_form() -> None:
         + cfg.STUDENT_WORDS
         + cfg.STUDENT_EXEMPT
         + cfg.LANGUAGES
+        + cfg.AI_WORDS
+        + cfg.ML_ENGINEER_WORDS
+        + cfg.ML_ENGINEER_EXEMPT
+        + cfg.ML_INFRA_WORDS
         + cfg.EXCLUSION_ALLOWED
     )
     for phrase in phrases:

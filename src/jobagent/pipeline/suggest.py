@@ -161,8 +161,14 @@ def open_region(regions: Sequence[str]) -> bool:
     return any(r.strip().lower() == "india" or "remote" in r.lower() for r in regions)
 
 
+def matching_roles(jobs: Sequence[OpenJob]) -> list[OpenJob]:
+    """The open roles that passed my filter. The title is checked again: a job ranked before a title rule
+    was added (Machine Learning Engineer) keeps its ranking but is no longer a match."""
+    return [j for j in jobs if j.ranked and title_rejection(j.title) is None]
+
+
 def roles_part(jobs: Sequence[OpenJob]) -> float:
-    matching = sum(1 for j in jobs if j.ranked)
+    matching = len(matching_roles(jobs))
     return 0.0 if matching == 0 else 0.7 if matching == 1 else 1.0
 
 
@@ -534,7 +540,7 @@ def candidate_pool(session: Session, now: datetime) -> Pool:
                 company=c,
                 parts=rule_parts(c, signals.get(c.id, []), own, now),
                 signals=tuple(signals.get(c.id, [])),
-                role_titles=tuple(j.title for j in own if j.ranked),
+                role_titles=tuple(j.title for j in matching_roles(own)),
             )
         )
     return Pool(items, excluded)

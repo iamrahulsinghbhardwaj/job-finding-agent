@@ -209,6 +209,15 @@ def test_open_jobs_mark_ranked_ones_and_skip_merged_and_stale(session: Session) 
     assert stale not in {j for js in store.open_jobs(session, [stale]).values() for j in js}
 
 
+def test_an_ml_engineer_job_ranked_earlier_is_not_pitched(session: Session) -> None:
+    ml, backend = startup(session, "ml"), startup(session, "backend")
+    open_job(session, ml, title="Senior ML Engineer")
+    open_job(session, backend)
+    items = {i.company.id: i for i in suggest.candidate_pool(session, NOW).items}
+    assert (items[ml].role_titles, items[ml].parts.roles) == ((), 0.0)
+    assert items[backend].role_titles == ("Backend Engineer",)
+
+
 def test_a_ranking_under_any_profile_marks_a_role(session: Session) -> None:
     """A new profile hash (e.g. extra_domains added) must not hide roles until the next re-rank."""
     company = startup(session, "acme")

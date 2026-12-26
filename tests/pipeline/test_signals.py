@@ -48,7 +48,8 @@ def test_latest_batches_with_fewer_than_two() -> None:
         ("Founding Engineer", True),
         ("Backend Engineer, Primitives", True),
         ("Senior Software Engineer - Full-Stack", True),
-        ("ML Engineer", True),
+        ("AI/ML Engineer", True),
+        ("ML Engineer", False),  # not a role I apply for (shared with the filter)
         ("Senior Optomechanical Engineer", False),  # hardware discipline (shared with the filter)
         ("Mechatronics Engineer", False),
         ("Founding Product Growth Engineer", True),
