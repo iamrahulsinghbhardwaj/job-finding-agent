@@ -150,18 +150,18 @@ class AlertMessage:
     def from_api(cls, resource: Mapping[str, Any]) -> "AlertMessage":
         payload: Mapping[str, Any] = resource.get("payload") or {}
         headers: Sequence[Mapping[str, str]] = payload.get("headers") or []
-        sender = parseaddr(_header(headers, "From") or "")[1].strip().lower()
+        sender = parseaddr(header_value(headers, "From") or "")[1].strip().lower()
         millis = int(resource.get("internalDate") or 0)
         return cls(
             gmail_id=str(resource["id"]),
             received_at=datetime.fromtimestamp(millis / 1000, tz=UTC),
             sender=sender,
-            auth_results=_header(headers, "Authentication-Results"),
-            html=_html_body(payload),
+            auth_results=header_value(headers, "Authentication-Results"),
+            html=body_text(payload, "text/html"),
         )
 
 
-def _header(headers: Sequence[Mapping[str, str]], name: str) -> str | None:
+def header_value(headers: Sequence[Mapping[str, str]], name: str) -> str | None:
     """The FIRST (topmost) header with this name: the one added last, by the receiving server."""
     for header in headers:
         if header.get("name", "").lower() == name.lower():
@@ -169,9 +169,9 @@ def _header(headers: Sequence[Mapping[str, str]], name: str) -> str | None:
     return None
 
 
-def _html_body(part: Mapping[str, Any]) -> str:
-    """The first text/html part, decoded; "" when there is none."""
-    if part.get("mimeType") == "text/html":
+def body_text(part: Mapping[str, Any], mime_type: str) -> str:
+    """The first part of this type ("text/html", "text/plain"), decoded; "" when there is none."""
+    if part.get("mimeType") == mime_type:
         data = (part.get("body") or {}).get("data")
         if data:
             try:
@@ -180,14 +180,14 @@ def _html_body(part: Mapping[str, Any]) -> str:
                 return ""
             return raw.decode(_charset(part), errors="replace")
     for child in part.get("parts") or []:
-        html = _html_body(child)
-        if html:
-            return html
+        text = body_text(child, mime_type)
+        if text:
+            return text
     return ""
 
 
 def _charset(part: Mapping[str, Any]) -> str:
-    content_type = _header(part.get("headers") or [], "Content-Type") or ""
+    content_type = header_value(part.get("headers") or [], "Content-Type") or ""
     match = re.search(r'charset="?([\w.-]+)"?', content_type, re.IGNORECASE)
     charset = match.group(1) if match else "utf-8"
     try:

@@ -65,7 +65,7 @@ def test_jsonb_columns() -> None:
 
 def test_single_migration_head() -> None:
     script = ScriptDirectory.from_config(Config(str(REPO_ROOT / "alembic.ini")))
-    assert script.get_heads() == ["0016"]
+    assert script.get_heads() == ["0017"]
 
 
 def test_migrations_form_one_straight_chain() -> None:

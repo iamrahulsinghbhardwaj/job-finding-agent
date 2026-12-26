@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     suggest_token_budget: int | None = None  # tokens per day for suggestions; default in pipeline/suggest.py
     suggest_enabled: bool | None = None  # scheduled runs make suggestions only when true (unset: off)
 
-    # Digest: show the reply-command hints only when true (unset: off, until replies are read)
+    # Reply commands (pipeline/commands): read and hinted at unless this is false
     commands_enabled: bool | None = None
 
     # CV
@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     def _empty_is_unset(cls, value: Any) -> Any:
         """An empty `KEY=` line in .env means "not set", not an empty string."""
         return None if isinstance(value, str) and not value.strip() else value
+
+    @property
+    def commands_on(self) -> bool:
+        return self.commands_enabled is not False
 
     def present_settings(self) -> dict[str, bool]:
         """Map each setting's env var name to whether it is set. Never returns values."""

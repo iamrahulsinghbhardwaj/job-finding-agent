@@ -29,6 +29,8 @@ TOKEN_URI = "https://oauth2.googleapis.com/token"
 GMAIL_SETTINGS = ("gmail_client_id", "gmail_client_secret", "gmail_refresh_token", "digest_to")
 
 logging.getLogger("googleapiclient").setLevel(logging.WARNING)  # its INFO lines include request URLs
+# Its retry WARNINGs do too, and a reply search holds my address. A final failure is a MailError.
+logging.getLogger("googleapiclient.http").setLevel(logging.ERROR)
 
 
 class MailError(Exception):

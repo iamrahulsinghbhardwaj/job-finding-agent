@@ -187,10 +187,12 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
   companies per email, most useful first (suitable role, hiring, India/remote, cached
   fit; last when every opening fails my filter), none that only says No
   sponsorship; a team size of 0 or unknown is not printed; signals already stored are read once, not inserted again every run
-- [ ] Brick 30 (step 2): reply-command parser: `draft N`, `skip N reason`, `snooze N`, `sent N`, `replied N`
+- [x] Brick 30 (step 2): reply-command parser: `draft N`, `skip N reason`, `snooze N`, `sent N`, `replied N`
   (no `confirm`: moved to v2 by Brick 29) · Gate: none
   - From DIGEST_TO + DKIM only; N maps through the replied-to digest; each message applied once; turns on
-    `COMMANDS_ENABLED`; "Commands applied / errors" block in the next digest
+    `COMMANDS_ENABLED`; "Your commands" block opens the next digest (migration 0017)
+  - `draft N` only queues (`outreach.draft_requested_at`) until Bricks 31 and 32; they also remove "drafting not built
+    yet" from the hint and the applied line, and add `sent` / `replied` to the hint
 - [ ] Step 7 (Rahul): update the CV, run `--score-all`, set `SUGGEST_ENABLED=true`
 - [ ] Brick 31 (step 8): research agent: brief with sources the agent really read (`agents/loop.py`, 10 steps,
   public contacts only, checked in code); triggered by `draft N`, 5 a day · Gate: plan
@@ -231,6 +233,7 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
 
 ## v2
 
+- [ ] `undo N`: take back a wrong `skip` or `snooze` (today it hides the company for 60 or 30 days)
 - [ ] Suggester rubric is too generous for ML/data CVs on backend-only roles (7/12 vs 10/12 before). Fix before
   anyone with an ML CV uses the agent; likely needs a discipline check in code, not more wording.
 - [ ] 4-week Other check (starts once the Tier 1 list and Tier 1 Startups are live): count High India roles per week from Tier 1 + Tier 1 Startups. If the 4-week average is < 5/week, add the Other tier: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`) via job-alert emails (Brick 21 parser; Workday adapter only if several have no alerts), and an "Other — India" digest section (High only, at most 5, compact rows below Tier 1, twice a day). Otherwise, no Other tier
