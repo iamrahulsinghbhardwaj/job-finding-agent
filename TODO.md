@@ -203,8 +203,11 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
 
 ## Phase 3 · Agents + hardening (weeks 6–8)
 
-- [ ] Evening-run speed-up (before step 5): evening runs take 16-17 of 20 minutes: find the slow step, fix it, and
-  show per-step times in the run summary
+- [ ] Evening-run speed-up (before step 5): evening runs took 15-17 of 20 minutes, mornings 11-13: one database round
+  trip per statement in the YC directory step and when storing sources. Now batched; time per step in the run summary;
+  a digest warning past 16 minutes. Done when an evening and a morning run finish in under 12 minutes.
+  Left: the YC duplicate merge refills about 110 board jobs one at a time every run (about 20 s)
+- [ ] healthchecks.io: HEALTHCHECK_URL is empty in timer runs, so no pings are sent (before Brick 43)
 - [ ] Brick 33 (step 5): Google adapter (embedded JSON; split queries under the 1,000-result cap) · Gate: plan
 - [ ] Brick 34 (step 11): Meta via job-alert emails (the `email_alert` source from Brick 21; Meta parser only) · Gate: none
 - [ ] Brick 35 (step 12): Uber and Apple adapters (job-alert emails considered first) · Gate: plan

@@ -1,7 +1,9 @@
 """The YC job pages step's network part (no database): rotation order, the time budget, robots.txt,
 the host stop on a block, 404s, and which job pages are fetched."""
 
+import asyncio
 import html
+import itertools
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -101,6 +103,37 @@ def test_board_companies_are_reached_once_no_board_ones_are_fresh() -> None:
     companies are all fresh within two days, so a stale board company comes before any of them."""
     targets = [target("noboard", 1, fetched=NOW - timedelta(hours=20)), target("board", 2, board=True)]
     assert [t.company.slug for t in yc.order(targets, NOW)] == ["board", "noboard"]
+
+
+@respx.mock
+async def test_pages_are_read_one_at_a_time_at_least_a_second_apart() -> None:
+    """Storing got faster; reading ycombinator.com must not."""
+    clock = Clock()
+    starts: list[float] = []
+    in_flight = 0
+
+    async def sleep(seconds: float) -> None:
+        clock.now += seconds
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal in_flight
+        in_flight += 1
+        assert in_flight == 1
+        starts.append(clock.now)
+        await asyncio.sleep(0)
+        clock.now += 0.2  # the site answers faster than the spacing
+        in_flight -= 1
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /")
+        return httpx.Response(200, text=page_with(request.url.path.split("/")[2], []))
+
+    respx.get(url__startswith="https://www.ycombinator.com/").mock(side_effect=answer)
+    targets = [target(f"co-{i}", i + 1) for i in range(yc.MAX_PAGES_PER_RUN)]
+    async with PoliteClient(clock=clock, sleep=sleep) as http:  # the run's own settings: nothing overridden
+        fetched = await yc.fetch(targets, SPEC, http, clock=clock)
+    assert [r.kind for r in fetched.results] == [yc.OK] * 80
+    assert len(starts) == 81
+    assert min(b - a for a, b in itertools.pairwise(starts)) >= 0.999
 
 
 # --- fetch: budget, robots, blocks, 404s -----------------------------------------------------------

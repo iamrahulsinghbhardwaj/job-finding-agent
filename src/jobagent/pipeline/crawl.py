@@ -5,8 +5,9 @@
 2. Fetch (network): one asyncio task per source. Every exception (BlockedError, exhausted
    retries, timeout, a bug in one adapter) is caught inside its task, so one source never stops
    the others. Jobs yielded before a failure are kept.
-3. Store (DB, one source at a time, each in its own savepoint): normalize, upsert, collect NEW
-   job ids; failures go to dead_letter. Finally the per-source counts are saved on the Run row.
+3. Store (DB; companies.yaml sources one at a time, each in its own savepoint; startup boards in
+   groups, see store_group): normalize, upsert, collect NEW job ids; failures go to dead_letter.
+   Finally the per-source counts are saved on the Run row.
    The stored jobs are returned too (each flagged new or not) for the rule filter.
 
 Staleness: a batch is `complete` (missing jobs get a missed run) only when the source returns
@@ -25,7 +26,7 @@ same savepoint as the jobs, so the ledger never claims pages that were not store
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -47,6 +48,7 @@ from jobagent.core.models import (
     SourceStatus,
     Tier,
 )
+from jobagent.core.timing import StepTimer
 from jobagent.db import repo
 from jobagent.db import startup_boards as board_store
 from jobagent.db.startup_boards import StartupBoard
@@ -55,6 +57,7 @@ from jobagent.pipeline.normalize import NormalizeStats, normalize_all, source_ke
 
 SOURCE_TIMEOUT = 120.0  # default seconds per source; SourceConfig.timeout_seconds overrides it
 _MAX_ERROR = 300
+STORE_PAUSE = 0.05  # storing blocks the event loop: let a YC page being fetched meanwhile finish
 
 log = logging.getLogger(__name__)
 
@@ -143,32 +146,35 @@ async def crawl(
     build: BuildSource = build_source,
     source_timeout: float = SOURCE_TIMEOUT,
     startups: StartupCrawl | None = None,
+    timer: StepTimer | None = None,
 ) -> CrawlResult:
-    """Run one crawl. Commits as it goes (the Run row, then each source, then the counts)."""
+    """Run one crawl. Commits as it goes (the Run row, each source or group of boards, the counts)."""
+    timer = timer or StepTimer()
+    started = timer.now()
     run_id = repo.start_run(session)
     source_ids = repo.sync_registry(session, companies)
     outcomes: list[SourceOutcome] = []
-    plans: list[_Plan] = []
+    fetchable: list[tuple[Company, SourceConfig, int]] = []
     for company in companies:
         for config in company.sources:
             if config.status is SourceStatus.BLOCKED:  # never fetched, no workarounds
                 outcomes.append(SourceOutcome(company.slug, source_key(config), blocked=True))
                 continue
             source_id = source_ids[(company.slug, config.platform.value, config.tenant)]
-            known = repo.known_job_ids(session, source_id)
-            ledger = QueryLedger(backfilled=repo.backfilled_queries(session, source_id))
-            plans.append(_Plan(company, config, source_id, known, ledger))
-    startup_plans = [
-        _Plan(
-            b.company,
-            b.config,
-            b.source_id,
-            repo.known_job_ids(session, b.source_id),
-            QueryLedger(backfilled=repo.backfilled_queries(session, b.source_id)),
-        )
-        for b in (startups.boards if startups else ())
-    ]
+            fetchable.append((company, config, source_id))
+    boards = [(b.company, b.config, b.source_id) for b in (startups.boards if startups else ())]
+    ids = [source_id for _, _, source_id in fetchable + boards]
+    known, backfilled = repo.known_job_ids_by_source(session, ids), repo.backfilled_by_source(session, ids)
+
+    def plan_for(company: Company, config: SourceConfig, source_id: int) -> _Plan:
+        ledger = QueryLedger(backfilled=backfilled[source_id])
+        return _Plan(company, config, source_id, known[source_id], ledger)
+
+    plans = [plan_for(*source) for source in fetchable]
+    startup_plans = [plan_for(*board) for board in boards]
     session.commit()
+    timer.add("crawl prepare", timer.now() - started)
+    started = timer.now()
 
     registry_fetch = asyncio.gather(
         *(
@@ -185,6 +191,8 @@ async def crawl(
         source_timeout=source_timeout,
     )
     fetched, startup_fetched = await asyncio.gather(registry_fetch, startup_fetch)
+    timer.add("crawl fetch", timer.now() - started)
+    started = timer.now()
 
     new_ids: set[int] = set()
     jobs: list[CrawledJob] = []
@@ -197,23 +205,23 @@ async def crawl(
         jobs += stored.jobs
         if result.source is not None and result.error is None:
             sources[source_key(plan.config)] = result.source
+        await asyncio.sleep(STORE_PAUSE)
 
     startup_outcomes: list[SourceOutcome] = []
     if startups is not None:
-        for plan, kind, result in startup_fetched:
-            stored = _store_startup(session, run_id, plan, kind, result, startups)
-            session.commit()
-            if stored is None:
-                continue
-            new_ids |= stored.new_job_ids
-            startup_outcomes.append(stored.outcome)
-            jobs += stored.jobs
-            if result is not None and result.source is not None and result.error is None:
-                sources[source_key(plan.config)] = result.source
+        for group in in_groups(startup_fetched, lambda f: f[0].company.slug, alone=_stored_alone):
+            for (plan, _, result), stored in _store_startups(session, run_id, group, startups):
+                new_ids |= stored.new_job_ids
+                startup_outcomes.append(stored.outcome)
+                jobs += stored.jobs
+                if result is not None and result.source is not None and result.error is None:
+                    sources[source_key(plan.config)] = result.source
+            await asyncio.sleep(STORE_PAUSE)
 
     counts = {o.source: o.counts() for o in outcomes + startup_outcomes}
     repo.finish_run(session, run_id, counts)
     session.commit()
+    timer.add("crawl store", timer.now() - started)
     return CrawlResult(
         run_id=run_id,
         outcomes=outcomes,
@@ -295,22 +303,46 @@ async def _fetch_board(
     return boards_.OK, _Fetched(raws, full_listing=source.full_listing, error=None, source=source)
 
 
-def _store_startup(
-    session: Session, run_id: int, plan: _Plan, kind: str, result: "_Fetched | None", startups: StartupCrawl
-) -> "_Stored | None":
-    """Store one startup board's fetch and record its crawl state. None: not fetched this run."""
+def _stored_alone(fetched: StartupFetched) -> bool:
+    """Not a listing to store: not reached, gone, blocked or another company's board."""
+    _, kind, _ = fetched
+    return kind not in (boards_.OK, boards_.TRANSIENT)
+
+
+def _store_startups(
+    session: Session, run_id: int, group: Sequence[StartupFetched], startups: StartupCrawl
+) -> "list[tuple[StartupFetched, _Stored]]":
+    """Store one group of startup boards (in_groups) with their crawl state, and commit. Boards not
+    fetched this run are left out."""
     report = startups.report
-    report.kinds[kind] += 1
-    if result is None:
-        return None
-    report.selected += 1
+    alone = _stored_alone(group[0])
+    for _, kind, result in group:
+        report.kinds[kind] += 1
+        if result is not None:
+            report.selected += 1
+            report.jobs += 0 if alone else len(result.raws)
+            report.empty += kind == boards_.OK and not result.raws
+    if alone:
+        plan, kind, result = group[0]
+        if result is None:
+            return []
+        failed = _record_unusable(session, run_id, plan, kind, result, startups)
+        session.commit()
+        return [(group[0], failed)]
+    listings = [
+        Listing(plan, result, ok=kind == boards_.OK) for plan, kind, result in group if result is not None
+    ]
+    done = store_group(session, run_id, listings, startups.now)
+    report.one_by_one += done.one_by_one
+    return list(zip(group, done.stored, strict=True))
+
+
+def _record_unusable(
+    session: Session, run_id: int, plan: _Plan, kind: str, result: "_Fetched", startups: StartupCrawl
+) -> "_Stored":
+    """A board that is gone, blocked or another company's: a dead letter and its crawl state, no jobs."""
+    report = startups.report
     board = StartupBoard(plan.company, plan.config, plan.source_id)
-    if kind in (boards_.OK, boards_.TRANSIENT):
-        stored = _store(session, run_id, plan, result)
-        report.jobs += len(result.raws)
-        report.empty += kind == boards_.OK and not result.raws
-        board_store.record_crawled(session, plan.source_id, startups.now, ok=kind == boards_.OK)
-        return stored
     error = result.error or kind
     with session.begin_nested():
         repo.record_dead_letter(session, run_id=run_id, source_id=plan.source_id, error=error)
@@ -387,6 +419,132 @@ def _store(session: Session, run_id: int, plan: _Plan, result: _Fetched) -> _Sto
     outcome.new = len(new)
     outcome.errors = len(errors)
     return _Stored(outcome, new, stored)
+
+
+# --- storing many small sources together ---------------------------------------------------------
+
+STORE_GROUP = 25  # sources per transaction: one at a time, each source costs about 11 round trips
+
+
+@dataclass(frozen=True)
+class Listing:
+    """One source's fetch, to be stored with others (store_group). ok: the source answered (its failure
+    count resets); False: a transient error, the jobs read before it are kept."""
+
+    plan: _Plan
+    result: _Fetched
+    ok: bool
+
+
+@dataclass(frozen=True)
+class GroupStored:
+    stored: list[_Stored]  # one per listing, in order
+    one_by_one: bool  # the group failed together, so its sources were stored one at a time
+
+
+def in_groups[T](
+    items: Sequence[T], company: Callable[[T], str], alone: Callable[[T], bool], size: int = STORE_GROUP
+) -> Iterator[list[T]]:
+    """The items in order, in groups of up to `size`. A company is at most once in a group (its boards are
+    stored one after the other, as listed); an item that must be handled `alone` is a group of one."""
+    group: list[T] = []
+    companies: set[str] = set()
+    for item in items:
+        if group and (alone(item) or len(group) >= size or company(item) in companies):
+            yield group
+            group, companies = [], set()
+        if alone(item):
+            yield [item]
+            continue
+        group.append(item)
+        companies.add(company(item))
+    if group:
+        yield group
+
+
+def store_group(session: Session, run_id: int, listings: Sequence[Listing], now: datetime) -> GroupStored:
+    """Store the listings in one transaction and commit: the same rows as _store plus the crawl state for
+    each. If anything fails, nothing of the group is kept and each source is stored on its own (_store), so
+    one bad source still costs only itself. (If the connection drops just after the commit, the group is
+    stored twice: harmless for jobs, one extra missed run and dead letter.)"""
+    try:
+        stored = _store_together(session, run_id, listings, now)
+        session.commit()
+        return GroupStored(stored, one_by_one=False)
+    except Exception as exc:
+        session.rollback()
+        log.warning("store: a group of %d sources failed (%s)", len(listings), type(exc).__name__)
+    stored = []
+    for item in listings:
+        stored.append(_store(session, run_id, item.plan, item.result))
+        board_store.record_crawled(session, item.plan.source_id, now, ok=item.ok)
+        session.commit()
+    return GroupStored(stored, one_by_one=True)
+
+
+def _store_together(
+    session: Session, run_id: int, listings: Sequence[Listing], now: datetime
+) -> list[_Stored]:
+    if any(item.plan.ledger.started for item in listings):
+        raise ValueError("paged sources are stored one by one (their ledger)")
+    company_ids = repo.company_ids_of(session, [item.plan.source_id for item in listings])
+    batches: list[repo.JobBatch] = []
+    normalized: list[tuple[list[NormalizedJob], NormalizeStats]] = []
+    for item in listings:
+        plan, result = item.plan, item.result
+        jobs, stats = normalize_all(result.raws, source=source_key(plan.config))
+        normalized.append((jobs, stats))
+        batches.append(
+            repo.JobBatch(
+                source_id=plan.source_id,
+                company_id=company_ids[plan.source_id],
+                jobs=jobs,
+                complete=result.error is None and result.full_listing,
+                ok=item.ok,
+                raw_sample=result.raws[0].raw if result.raws else None,
+            )
+        )
+    platforms = {item.plan.config.platform is Platform.YC for item in listings}
+    if len(platforms) != 1:
+        raise ValueError("YC pages and boards are stored in separate groups")
+    new = repo.upsert_job_batches(
+        session,
+        run_id=run_id,
+        batches=batches,
+        crawled_at=now,
+        keep_posted_at=platforms == {True},  # YC dates are "N days" ago
+    )
+    out: list[_Stored] = []
+    for item, batch, (jobs, stats) in zip(listings, batches, normalized, strict=True):
+        plan, error = item.plan, item.result.error
+        if error:
+            repo.record_dead_letter(session, run_id=run_id, source_id=plan.source_id, error=error)
+        outcome = SourceOutcome(
+            plan.company.slug,
+            source_key(plan.config),
+            fetched=len(item.result.raws),
+            new=len(new[plan.source_id]),
+            errors=1 if error else 0,
+            complete=batch.complete,
+            stats=stats,
+        )
+        out.append(_Stored(outcome, new[plan.source_id], _crawled(jobs, plan.known)))
+    return out
+
+
+def listing(
+    *,
+    company: Company,
+    config: SourceConfig,
+    source_id: int,
+    known: frozenset[str],
+    raws: list[RawJob],
+    full_listing: bool,
+    error: str | None,
+) -> Listing:
+    """A source fetched outside the crawl (the YC jobs step), for store_group."""
+    plan = _Plan(company, config, source_id, known, QueryLedger())
+    return Listing(plan, _Fetched(raws, full_listing=full_listing, error=error), ok=error is None)
 
 
 @dataclass(frozen=True)

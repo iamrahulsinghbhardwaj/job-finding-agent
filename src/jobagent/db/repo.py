@@ -8,10 +8,25 @@ import hashlib
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
-from sqlalchemy import CursorResult, Executable, bindparam, case, func, select, tuple_, update
+from sqlalchemy import (
+    Boolean,
+    CursorResult,
+    Executable,
+    Integer,
+    bindparam,
+    case,
+    column,
+    func,
+    select,
+    tuple_,
+    update,
+    values,
+)
+from sqlalchemy.dialects.postgresql import JSONB, Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -65,45 +80,8 @@ def upsert_jobs(
     for group, refresh_years in ((with_text, True), (without_text, False)):
         for start in range(0, len(group), _BATCH):
             rows = [_row(job, company_id, source_id, run_id) for job in group[start : start + _BATCH]]
-            stmt = pg_insert(Job).values(rows)
-            # Years and the description hash refresh only from listings that carried a description.
-            years = (
-                {
-                    "min_yoe": stmt.excluded.min_yoe,
-                    "max_yoe": stmt.excluded.max_yoe,
-                    "description_hash": stmt.excluded.description_hash,
-                    "visa_label": stmt.excluded.visa_label,
-                }
-                if refresh_years
-                # no description: the stored label (perhaps from a full posting) is kept
-                else {"visa_label": func.coalesce(Job.visa_label, stmt.excluded.visa_label)}
-            )
-            stmt = stmt.on_conflict_do_update(
-                constraint="uq_job_company_id_source_job_id",
-                set_={
-                    "title": stmt.excluded.title,
-                    "location_raw": stmt.excluded.location_raw,
-                    "country": stmt.excluded.country,
-                    "city": stmt.excluded.city,
-                    **years,
-                    "url": stmt.excluded.url,
-                    "workplace_type": stmt.excluded.workplace_type,
-                    "pay_text": stmt.excluded.pay_text,
-                    "secondary_locations": stmt.excluded.secondary_locations,
-                    "visa_text": stmt.excluded.visa_text,
-                    "salary_min": stmt.excluded.salary_min,
-                    "salary_max": stmt.excluded.salary_max,
-                    "salary_currency": stmt.excluded.salary_currency,
-                    "posted_at": (
-                        func.coalesce(Job.posted_at, stmt.excluded.posted_at)
-                        if keep_posted_at
-                        else func.coalesce(stmt.excluded.posted_at, Job.posted_at)
-                    ),
-                    "last_seen": func.now(),
-                    "last_seen_run_id": run_id,
-                    "missed_runs": 0,
-                    "status": ACTIVE,
-                },
+            stmt = _upsert_statement(
+                rows, run_id, refresh_years=refresh_years, keep_posted_at=keep_posted_at
             ).returning(Job.id, Job.first_seen_run_id)
             for job_id, first_seen_run_id in session.execute(stmt):
                 seen.add(job_id)
@@ -120,10 +98,170 @@ def upsert_jobs(
     return new
 
 
+def _upsert_statement(
+    rows: list[dict[str, Any]], run_id: int, *, refresh_years: bool, keep_posted_at: bool
+) -> Insert:
+    """The one job upsert, used by upsert_jobs and upsert_job_batches. An existing job keeps its id, source
+    and first-seen run: "new" means first_seen_run_id is this run."""
+    stmt = pg_insert(Job).values(rows)
+    # Years and the description hash refresh only from listings that carried a description.
+    years = (
+        {
+            "min_yoe": stmt.excluded.min_yoe,
+            "max_yoe": stmt.excluded.max_yoe,
+            "description_hash": stmt.excluded.description_hash,
+            "visa_label": stmt.excluded.visa_label,
+        }
+        if refresh_years
+        # no description: the stored label (perhaps from a full posting) is kept
+        else {"visa_label": func.coalesce(Job.visa_label, stmt.excluded.visa_label)}
+    )
+    return stmt.on_conflict_do_update(
+        constraint="uq_job_company_id_source_job_id",
+        set_={
+            "title": stmt.excluded.title,
+            "location_raw": stmt.excluded.location_raw,
+            "country": stmt.excluded.country,
+            "city": stmt.excluded.city,
+            **years,
+            "url": stmt.excluded.url,
+            "workplace_type": stmt.excluded.workplace_type,
+            "pay_text": stmt.excluded.pay_text,
+            "secondary_locations": stmt.excluded.secondary_locations,
+            "visa_text": stmt.excluded.visa_text,
+            "salary_min": stmt.excluded.salary_min,
+            "salary_max": stmt.excluded.salary_max,
+            "salary_currency": stmt.excluded.salary_currency,
+            "posted_at": (
+                func.coalesce(Job.posted_at, stmt.excluded.posted_at)
+                if keep_posted_at
+                else func.coalesce(stmt.excluded.posted_at, Job.posted_at)
+            ),
+            "last_seen": func.now(),
+            "last_seen_run_id": run_id,
+            "missed_runs": 0,
+            "status": ACTIVE,
+        },
+    )
+
+
+@dataclass(frozen=True)
+class JobBatch:
+    """One source's fetched listing, to be stored together with others (upsert_job_batches)."""
+
+    source_id: int
+    company_id: int
+    jobs: Sequence[NormalizedJob]
+    complete: bool  # the full listing: see upsert_jobs
+    ok: bool  # the source answered: its failure count resets
+    raw_sample: Mapping[str, Any] | None = None
+
+
+def upsert_job_batches(
+    session: Session,
+    *,
+    run_id: int,
+    batches: Sequence[JobBatch],
+    crawled_at: datetime,
+    keep_posted_at: bool = False,
+) -> dict[int, set[int]]:
+    """upsert_jobs for several sources in a few statements, with their crawl state (raw_sample, first crawl
+    run, last_crawled_at, failure count). Returns source id -> ids of jobs first seen in this run.
+
+    Each company at most once: returned rows are matched to their batch by company, since an existing job
+    keeps the source that first listed it."""
+    by_company = {batch.company_id: batch for batch in batches}
+    if len(by_company) != len(batches):
+        raise ValueError("a company may appear only once in a group of batches")
+    rows: dict[bool, list[dict[str, Any]]] = {True: [], False: []}  # by: the listing had a description
+    for batch in batches:
+        unique = list({job.source_job_id: job for job in reversed(batch.jobs)}.values())[::-1]  # first wins
+        for job in unique:
+            rows[job.has_description].append(_row(job, batch.company_id, batch.source_id, run_id))
+    seen: dict[int, set[int]] = {batch.source_id: set() for batch in batches}
+    new: dict[int, set[int]] = {batch.source_id: set() for batch in batches}
+    for refresh_years, group in rows.items():
+        for start in range(0, len(group), _BATCH):
+            stmt = _upsert_statement(
+                group[start : start + _BATCH],
+                run_id,
+                refresh_years=refresh_years,
+                keep_posted_at=keep_posted_at,
+            ).returning(Job.id, Job.company_id, Job.first_seen_run_id)
+            for job_id, company_id, first_seen_run_id in session.execute(stmt):
+                source_id = by_company[company_id].source_id
+                seen[source_id].add(job_id)
+                if first_seen_run_id == run_id:
+                    new[source_id].add(job_id)
+    _count_missed(session, {b.source_id: seen[b.source_id] for b in batches if b.complete})
+    _record_crawls(session, run_id, batches, crawled_at)
+    return new
+
+
+def _count_missed(session: Session, seen: Mapping[int, set[int]]) -> None:
+    """missed_runs + 1 for active jobs missing from their source's full listing (an empty listing never
+    counts, as in upsert_jobs)."""
+    listed = {source_id: ids for source_id, ids in seen.items() if ids}
+    if not listed:
+        return
+    session.execute(
+        update(Job)
+        .where(
+            Job.source_id.in_(listed),
+            Job.status == ACTIVE,
+            Job.id.not_in(set().union(*listed.values())),
+        )
+        .values(missed_runs=Job.missed_runs + 1)
+    )
+
+
+def _record_crawls(session: Session, run_id: int, batches: Sequence[JobBatch], crawled_at: datetime) -> None:
+    """The sources' crawl state in one UPDATE (not one per source: each would be a round trip)."""
+    state = values(
+        column("id", Integer), column("ok", Boolean), column("sampled", Boolean), column("sample", JSONB)
+    ).data([(b.source_id, b.ok, b.raw_sample is not None, dict(b.raw_sample or {})) for b in batches])
+    crawl = state.alias("crawl")
+    session.execute(
+        update(Source)
+        .where(Source.id == crawl.c.id)
+        .values(
+            last_crawled_at=crawled_at,
+            failed_runs=case((crawl.c.ok, 0), else_=Source.failed_runs),
+            first_crawl_run_id=func.coalesce(Source.first_crawl_run_id, run_id),
+            raw_sample=case((crawl.c.sampled, crawl.c.sample), else_=Source.raw_sample),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
 def known_job_ids(session: Session, source_id: int) -> frozenset[str]:
     """Every stored job id of a source (any status): paged sources stop at a page of these."""
     rows = session.execute(select(Job.source_job_id).where(Job.source_id == source_id)).scalars()
     return frozenset(rows)
+
+
+def known_job_ids_by_source(session: Session, source_ids: Sequence[int]) -> dict[int, frozenset[str]]:
+    """known_job_ids for many sources in one query (every id asked for is a key)."""
+    known: dict[int, set[str]] = {source_id: set() for source_id in source_ids}
+    if known:
+        rows = session.execute(select(Job.source_id, Job.source_job_id).where(Job.source_id.in_(known)))
+        for source_id, job_id in rows:
+            known[source_id].add(job_id)
+    return {source_id: frozenset(ids) for source_id, ids in known.items()}
+
+
+def backfilled_by_source(session: Session, source_ids: Sequence[int]) -> dict[int, frozenset[str]]:
+    """backfilled_queries for many sources in one query."""
+    if not source_ids:
+        return {}
+    rows = session.execute(select(Source.id, Source.crawl_state).where(Source.id.in_(source_ids)))
+    return {r.id: frozenset(r.crawl_state.get("backfilled", [])) for r in rows}
+
+
+def company_ids_of(session: Session, source_ids: Sequence[int]) -> dict[int, int]:
+    """source id -> company id."""
+    rows = session.execute(select(Source.id, Source.company_id).where(Source.id.in_(source_ids)))
+    return {r.id: r.company_id for r in rows}
 
 
 def backfilled_queries(session: Session, source_id: int) -> frozenset[str]:
@@ -204,7 +342,7 @@ def sync_registry(session: Session, companies: Iterable[core.Company]) -> dict[S
     return ids
 
 
-# Outcomes of upsert_yc_company (counts only, for the ingestion report).
+# Outcomes of upsert_yc_companies (counts only, for the ingestion report).
 YC_NEW = "new"
 YC_REFRESHED = "refreshed"
 YC_UPGRADED = "upgraded"  # was unreviewed: now confirmed T1_STARTUP
@@ -213,22 +351,27 @@ YC_IN_REGISTRY = "in_registry"  # a companies.yaml company: not touched at all
 _YC_FIELDS = ("website", "one_liner", "yc_batch", "team_size", "is_hiring", "hq_location", "niche")
 
 
-def upsert_yc_company(
-    session: Session,
-    *,
-    registry_slugs: AbstractSet[str],
-    slug: str,
-    name: str,
-    website: str | None = None,
-    one_liner: str | None = None,
-    yc_batch: str | None = None,
-    team_size: int | None = None,
-    hq_location: str | None = None,
-    niche: str | None = None,
-    regions: Sequence[str] = (),
-    is_hiring: bool | None = None,
-) -> str:
-    """Upsert one company from the YC directory; returns the outcome (YC_* above).
+@dataclass(frozen=True)
+class YcDetails:
+    """What the YC directory says about one company."""
+
+    slug: str
+    name: str
+    website: str | None = None
+    one_liner: str | None = None
+    yc_batch: str | None = None
+    team_size: int | None = None
+    hq_location: str | None = None
+    niche: str | None = None
+    regions: Sequence[str] = ()
+    is_hiring: bool | None = None
+
+
+def upsert_yc_companies(
+    session: Session, found: Sequence[YcDetails], *, registry_slugs: AbstractSet[str]
+) -> list[str]:
+    """Upsert companies from the YC directory; returns the outcome of each (YC_* above), in order. A
+    handful of statements for any number of companies: one round trip each took 5 minutes for 790.
 
     Tier rules (CLAUDE.md "Tiers", HLD §4):
     - in companies.yaml (registry_slugs), or a row first added by the registry: never touched;
@@ -238,50 +381,86 @@ def upsert_yc_company(
     - details (regions and is_hiring too): refreshed daily on rows the YC directory added (team size
       grows, hiring starts and stops); on other rows only empty fields are filled.
     """
-    company = session.execute(select(Company).where(Company.slug == slug)).scalar_one_or_none()
-    outcome = yc_outcome(company, slug, registry_slugs)
-    if outcome == YC_IN_REGISTRY:
-        return outcome
-    details = {"website": website, "one_liner": one_liner, "yc_batch": yc_batch, "team_size": team_size}
-    details |= {"is_hiring": is_hiring, "hq_location": hq_location, "niche": niche}
-    region_list = sorted({r[:60] for r in regions if r})
-    if company is None:
-        company = Company(slug=slug, name=name, tier=core.Tier.T1_STARTUP.value, source_list=YC, **details)
-        company.review_status = CONFIRMED
-        company.regions = region_list
-        session.add(company)
-        session.flush()
-        if company.team_size is not None:
-            signals.record_team_size(session, company.id, company.team_size)
-        return outcome
+    rows = companies_by_slug(session, [d.slug for d in found])
+    outcomes: list[str] = []
+    touched: list[Company] = []
+    hiring_changed: list[Company] = []
+    for details in found:
+        company = rows.get(details.slug)
+        outcome = yc_outcome(company, details.slug, registry_slugs)
+        outcomes.append(outcome)
+        if outcome == YC_IN_REGISTRY:
+            continue
+        if company is None:
+            company = rows[details.slug] = _new_yc_company(details)
+            session.add(company)
+        else:
+            was_hiring = company.is_hiring
+            _refresh_yc_company(company, details, upgrade=outcome == YC_UPGRADED)
+            if None not in (was_hiring, company.is_hiring) and company.is_hiring != was_hiring:
+                hiring_changed.append(company)
+        touched.append(company)
+    session.flush()
+    signals.record_team_sizes(session, {c.id: c.team_size for c in touched if c.team_size is not None})
+    if hiring_changed:
+        _reactivate_yc_pages(session, [c.id for c in hiring_changed])
+    return outcomes
+
+
+def _yc_fields(details: YcDetails) -> dict[str, Any]:
+    return {name: getattr(details, name) for name in _YC_FIELDS}
+
+
+def _yc_regions(details: YcDetails) -> list[str]:
+    return sorted({r[:60] for r in details.regions if r})
+
+
+def _new_yc_company(details: YcDetails) -> Company:
+    return Company(
+        slug=details.slug,
+        name=details.name,
+        tier=core.Tier.T1_STARTUP.value,
+        source_list=YC,
+        review_status=CONFIRMED,
+        regions=_yc_regions(details),
+        **_yc_fields(details),
+    )
+
+
+def _refresh_yc_company(company: Company, details: YcDetails, *, upgrade: bool) -> None:
     refresh = company.source_list == YC
-    was_hiring = company.is_hiring
     if refresh:
-        company.name = name
-    for field in _YC_FIELDS:
-        value = details[field]
-        if value is not None and (refresh or getattr(company, field) is None):
-            setattr(company, field, value)
-    if region_list and (refresh or not company.regions):
-        company.regions = region_list
-    if outcome == YC_UPGRADED:
+        company.name = details.name
+    for name, value in _yc_fields(details).items():
+        if value is not None and (refresh or getattr(company, name) is None):
+            setattr(company, name, value)
+    regions = _yc_regions(details)
+    if regions and (refresh or not company.regions):
+        company.regions = regions
+    if upgrade:
         company.tier = core.Tier.T1_STARTUP.value
         company.review_status = CONFIRMED
-    session.flush()
-    if company.team_size is not None:
-        signals.record_team_size(session, company.id, company.team_size)
-    if was_hiring is not None and company.is_hiring is not None and company.is_hiring != was_hiring:
-        reactivate_yc_page(session, company.id)
-    return outcome
+
+
+def upsert_yc_company(
+    session: Session, *, registry_slugs: AbstractSet[str], slug: str, name: str, **details: Any
+) -> str:
+    """One company (YcDetails fields as keywords): see upsert_yc_companies."""
+    found = YcDetails(slug=slug, name=name, **details)
+    return upsert_yc_companies(session, [found], registry_slugs=registry_slugs)[0]
 
 
 def reactivate_yc_page(session: Session, company_id: int) -> int:
     """The company's hiring changed: a YC jobs page stopped after repeated 404s (db/yc_jobs) is
     fetched again. Returns the number of sources reactivated."""
+    return _reactivate_yc_pages(session, [company_id])
+
+
+def _reactivate_yc_pages(session: Session, company_ids: Sequence[int]) -> int:
     result = session.execute(
         update(Source)
         .where(
-            Source.company_id == company_id,
+            Source.company_id.in_(company_ids),
             Source.platform == core.Platform.YC.value,
             Source.status == STALE,
         )
@@ -292,7 +471,7 @@ def reactivate_yc_page(session: Session, company_id: int) -> int:
 
 
 def yc_outcome(company: Company | None, slug: str, registry_slugs: AbstractSet[str]) -> str:
-    """What a YC find does to this company (the decision of upsert_yc_company, without writing)."""
+    """What a YC find does to this company (the decision of upsert_yc_companies, without writing)."""
     if slug in registry_slugs or (company is not None and company.source_list == REGISTRY):
         return YC_IN_REGISTRY
     if company is None:

@@ -423,11 +423,9 @@ def _collect(
 def apply_companies(
     session: Session, companies: Sequence[YcCompany], registry_slugs: AbstractSet[str], report: IngestReport
 ) -> None:
-    """Upsert every company (repo.upsert_yc_company: tier rules); count outcomes. Never commits."""
-    for c in companies:
-        outcome = repo.upsert_yc_company(
-            session,
-            registry_slugs=registry_slugs,
+    """Upsert every company (repo.upsert_yc_companies: tier rules); count outcomes. Never commits."""
+    found = [
+        repo.YcDetails(
             slug=c.slug,
             name=c.name,
             website=c.website,
@@ -439,7 +437,9 @@ def apply_companies(
             regions=sorted(c.regions),
             is_hiring=c.is_hiring,
         )
-        report.outcomes[outcome] += 1
+        for c in companies
+    ]
+    report.outcomes.update(repo.upsert_yc_companies(session, found, registry_slugs=registry_slugs))
 
 
 def preview_companies(

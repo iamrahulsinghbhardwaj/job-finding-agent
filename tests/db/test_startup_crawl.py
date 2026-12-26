@@ -22,6 +22,7 @@ from jobagent.db import startup_boards as board_store
 from jobagent.db.models import BoardCheck, Company, DeadLetter, Job, Source
 from jobagent.digest.select import STARTUP_OUTREACH, select_digest
 from jobagent.jobs.startups import format_preview
+from jobagent.pipeline import crawl as crawl_module
 from jobagent.pipeline import startup_boards as sb
 from jobagent.pipeline.crawl import CrawlResult, StartupCrawl, crawl, preview_startup_boards
 from jobagent.pipeline.normalize import normalize
@@ -499,3 +500,51 @@ async def test_logs_and_notes_carry_counts_and_ids_only(
         assert private not in printed
     assert "gone-co  ashby  gone: FetchError" in preview
     assert "ashby:" not in preview  # no board tokens
+
+
+# --- stored in groups -------------------------------------------------------------------------------
+
+
+async def crawl_boards(session: Session, count: int) -> tuple[CrawlResult, list[str]]:
+    """`count` boards, two jobs each except the first (empty); the statements the whole crawl made."""
+    for i in range(count):
+        startup(session, f"co-{i}")
+    session.commit()
+    statements: list[str] = []
+
+    def record(conn: Any, cursor: Any, statement: str, *_: Any) -> None:
+        statements.append(statement)
+
+    connection = session.connection()
+    event.listen(connection, "before_cursor_execute", record)
+    try:
+        with respx.mock() as mock:
+            for i in range(count):
+                jobs = [ashby_job(f"{i}-a"), ashby_job(f"{i}-b")] if i else []
+                mock_ashby(mock, f"co-{i}", board_json(*jobs))
+            return await run(session, mock), statements
+    finally:
+        event.remove(connection, "before_cursor_execute", record)
+
+
+async def test_a_crawl_of_50_boards_takes_a_few_statements(session: Session) -> None:
+    result, statements = await crawl_boards(session, 50)
+    assert len(result.new_job_ids) == 98
+    assert result.startup is not None
+    assert (result.startup.crawled, result.startup.jobs, result.startup.empty) == (50, 98, 1)
+    assert "one by one" not in result.startup.summary()
+    assert 0 < len(statements) <= 30  # one board at a time took about 13 each
+
+
+async def test_a_failed_group_of_boards_is_counted_once(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_: Any) -> Any:
+        raise RuntimeError
+
+    monkeypatch.setattr(crawl_module, "_store_together", fail)
+    result, _ = await crawl_boards(session, 4)
+    assert len(result.new_job_ids) == 6
+    assert result.startup is not None
+    assert (result.startup.crawled, result.startup.jobs, result.startup.empty) == (4, 6, 1)
+    assert result.startup.summary().endswith("; 1 groups stored one by one")

@@ -1,4 +1,5 @@
-"""Company-directory ingestions (ingest_run): the daily cadence and the stop rule (HLD §12).
+"""Recorded steps (ingest_run): company-directory ingestions with their daily cadence and stop rule
+(HLD §12), the YC job pages' host status, and run times (db/run_times). Every reader filters by name.
 
 Functions take a Session and never commit. counts and error are counts and type/host only.
 """

@@ -2,7 +2,7 @@
 
     python -m jobagent.jobs.yc_jobs --dry-run [--limit N]   # fetch YC job pages; write nothing
 
-The twice-daily run (jobs.run) fetches and stores them on its own (up to 120 pages a run). This takes
+The twice-daily run (jobs.run) fetches and stores them on its own (up to 80 pages a run). This takes
 the hiring startups in the run's order (not fetched lately first, companies without a board first),
 reads robots.txt, fetches each company's YC jobs page (no job pages) and prints the job count per
 company: slugs only locally; under CI, counts only. It writes nothing and reads no column added by

@@ -80,6 +80,7 @@ class StartupReport:
     jobs: int = 0  # jobs fetched from ok and transient boards
     went_stale: int = 0
     bad_slugs: int = 0  # companies skipped: slug rejected by the core model
+    one_by_one: int = 0  # groups that failed together and were stored one board at a time
 
     @property
     def crawled(self) -> int:
@@ -99,6 +100,8 @@ class StartupReport:
         if self.went_stale:
             line += f"; {self.went_stale} went stale"
         line += f"; {self.waiting} waiting"
+        if self.one_by_one:
+            line += f"; {self.one_by_one} groups stored one by one"
         return line + (f"; {self.bad_slugs} bad slugs" if self.bad_slugs else "")
 
 

@@ -14,7 +14,7 @@
 <div style="font-size:20px;font-weight:700;padding-top:8px;">{{ digest.subject }}</div>
 <div style="font-size:13px;color:#71717a;">Job digest &middot; {{ digest.today.strftime("%a %d %b %Y") }}</div>
 {% for warning in digest.warnings %}
-<div style="margin-top:12px;padding:8px 10px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:13px;">&#9888; {{ warning }}</div>
+<div style="margin-top:12px;padding:8px 10px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:13px;">&#9888; {{ warning|link_addresses }}</div>
 {% endfor %}
 {% if clip_note %}
 <div style="margin-top:12px;font-size:13px;color:#92400e;">{{ clip_note }}</div>

@@ -378,7 +378,8 @@ class DigestItem(Base):
 
 
 class IngestRun(Base):
-    """One company-directory ingestion (name "yc"). status: running -> ok | failed | blocked, plus
+    """One company-directory ingestion (name "yc"), YC job pages step ("yc_jobs") or whole run
+    ("run_time", db/run_times). status: running -> ok | failed | blocked, plus
     "unblocked": a marker row written when I clear a block on purpose (jobs.yc --unblock).
     A "blocked" latest row stops the ingestion until then. counts and error are safe for logs."""
 
