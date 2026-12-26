@@ -11,7 +11,10 @@ during which the company is not suggested again; expiring starts a shorter one (
 Unreviewed companies are never suggested.
 
 The daily draft cap counts ALL drafts made since a time: first drafts (drafted_at) and follow-ups
-(followed_up_at) alike. Every datetime must be timezone-aware; naive ones raise.
+(followed_up_at) alike.
+
+My reply "draft N" sets draft_requested_at on a "suggested" row (request_draft): it waits there for the
+draft and does not expire. Every datetime must be timezone-aware; naive ones raise.
 Functions take a Session and never commit.
 """
 
@@ -36,6 +39,8 @@ ENDED = (CLOSED, EXPIRED)  # a row in one of these is not open
 COOL_OFF_DAYS = 60
 EXPIRE_AFTER_DAYS = 14  # a suggestion with no command for this long expires
 EXPIRED_COOL_OFF_DAYS = 30
+SNOOZE_DAYS = 30
+CONTACTED = ("sent", "followed_up", "replied")  # I wrote to them: never a cool-off under COOL_OFF_DAYS
 CONFIRMED = "confirmed"
 
 TRANSITIONS: Mapping[str, frozenset[str]] = {
@@ -150,6 +155,63 @@ def close(
     return row
 
 
+def closed_until(session: Session, company_id: int, as_of: datetime) -> datetime | None:
+    """When the cool-off that I started (not one of an expired suggestion) ends; None when there is none."""
+    return session.scalar(
+        select(func.max(Outreach.cool_off_until)).where(
+            Outreach.company_id == company_id,
+            Outreach.status == CLOSED,
+            Outreach.cool_off_until > aware(as_of, "as_of"),
+        )
+    )
+
+
+def request_draft(session: Session, company_id: int, *, now: datetime) -> Outreach:
+    """Queue a draft: on the open "suggested" row, or on a new one (a Hot signals company has none). My own
+    request, so the cool-off of a suggestion that expired unanswered does not stop it; one I started does.
+    Raises for a row past "suggested". Asked twice: unchanged."""
+    when = aware(now, "now")
+    row = open_outreach(session, company_id)
+    if row is None:
+        if closed_until(session, company_id, when) is not None:
+            raise OutreachError(f"company {company_id} is in a cool-off")
+        row = Outreach(company_id=company_id, status=SUGGESTED, last_action_at=when, created_at=when)
+        session.add(row)
+    elif row.status != SUGGESTED:
+        raise OutreachError(f"outreach {row.id} is {row.status}: no new draft")
+    if row.draft_requested_at is None:
+        row.draft_requested_at = when
+        row.last_action_at = when
+    session.flush()
+    return row
+
+
+def end_with_cool_off(session: Session, company_id: int, *, now: datetime, days: int) -> datetime:
+    """Skip or snooze: close the open row, or start the cool-off without one. Returns when it ends. After a
+    contact it is never under COOL_OFF_DAYS, and a longer one already running stays."""
+    when = aware(now, "now")
+    running = closed_until(session, company_id, when)
+    row = open_outreach(session, company_id)
+    if row is not None:
+        if row.status in CONTACTED:
+            days = max(days, COOL_OFF_DAYS)
+        close(session, row.id, now=when, cool_off_days=days)
+    elif running is None or running < when + timedelta(days=days):
+        session.add(
+            Outreach(
+                company_id=company_id,
+                status=CLOSED,
+                last_action_at=when,
+                created_at=when,
+                cool_off_until=when + timedelta(days=days),
+            )
+        )
+        session.flush()
+    until = closed_until(session, company_id, when)
+    assert until is not None
+    return until
+
+
 def expire_stale(
     session: Session,
     *,
@@ -157,12 +219,16 @@ def expire_stale(
     after_days: int = EXPIRE_AFTER_DAYS,
     cool_off_days: int = EXPIRED_COOL_OFF_DAYS,
 ) -> list[int]:
-    """Expire every "suggested" row with no action for `after_days`: status "expired", a cool-off
-    of `cool_off_days`. Returns the expired row ids, oldest first."""
+    """Expire every "suggested" row (not one waiting for its draft) with no action for `after_days`:
+    status "expired", a cool-off of `cool_off_days`. Returns the expired row ids, oldest first."""
     when = aware(now, "now")
     stmt = (
         select(Outreach)
-        .where(Outreach.status == SUGGESTED, Outreach.last_action_at <= when - timedelta(days=after_days))
+        .where(
+            Outreach.status == SUGGESTED,
+            Outreach.draft_requested_at.is_(None),
+            Outreach.last_action_at <= when - timedelta(days=after_days),
+        )
         .order_by(Outreach.id)
     )
     rows = list(session.scalars(stmt))

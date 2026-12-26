@@ -324,6 +324,9 @@ class Outreach(Base):
     cool_off_until: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     score_json: Mapped[Json | None]
+    # I replied "draft N" and the draft is not made yet. Deferred: a local preview that reads whole rows
+    # still works on a database without migration 0017.
+    draft_requested_at: Mapped[datetime | None] = mapped_column(deferred=True)
 
 
 class CompanyFit(Base):
@@ -346,8 +349,10 @@ class CompanyFit(Base):
 
 
 class Command(Base):
-    """A reply command from my inbox ("draft 3", "skip 4 stack"). gmail_message_id is unique, so a
-    reply is applied at most once. raw_text is my own text: never logged."""
+    """One reply from my inbox, with all its commands ("draft 3", "skip 4 stack"). gmail_message_id is
+    unique, so a reply is applied at most once. raw_text (only the lines I wrote) is my own text: never
+    logged. parsed_json: {"results": [...]}, one per command line (pipeline/commands). error: why the
+    whole reply was refused. reported_run_id: the run whose digest carried the results."""
 
     __tablename__ = "command"
 
@@ -358,6 +363,9 @@ class Command(Base):
     received_at: Mapped[datetime] = mapped_column(server_default=func.now())
     applied_at: Mapped[datetime | None]
     error: Mapped[str | None] = mapped_column(Text)
+    reported_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("run.id", ondelete="SET NULL"), deferred=True
+    )
 
 
 class DigestItem(Base):

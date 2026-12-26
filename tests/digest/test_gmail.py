@@ -14,6 +14,7 @@ from jobagent.digest.gmail import (
     GmailMailer,
     MailError,
     build_message,
+    execute,
     missing_gmail_settings,
     new_message_id,
     subject_token,
@@ -166,3 +167,21 @@ def test_missing_settings_named(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_google_client_logs_are_quiet() -> None:
     assert logging.getLogger("googleapiclient").level == logging.WARNING
+
+
+def test_a_retried_search_never_logs_the_address(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Google's client logs the whole URL when it retries, and a reply search holds DIGEST_TO."""
+    from googleapiclient.discovery import build
+    from googleapiclient.http import HttpMockSequence
+
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    http = HttpMockSequence([({"status": "503"}, "busy"), ({"status": "200"}, '{"messages": []}')])
+    messages = build("gmail", "v1", http=http, static_discovery=True).users().messages()
+    query = "from:private.person@example.com newer_than:14d"
+    with caplog.at_level(logging.DEBUG):
+        assert execute(messages.list(userId="me", q=query), "search") == {"messages": []}
+    assert len(http.request_sequence) == 2  # it did retry
+    assert "private.person" not in caplog.text
+    assert "q=" not in caplog.text

@@ -17,6 +17,9 @@ stopped run). Then the digest
 through Gmail (digest/send: record, send, mark; an interrupted send is reconciled first).
 Startups worth a cold email (digest/startups: Hot signals, and Take your shot while SUGGEST_ENABLED)
 are part of the digest. No new job and no such startup -> no email.
+
+A full sending run starts with my reply commands (pipeline/commands: read from the bot inbox, applied once);
+their results open the next digest. A failure there is a summary line, never a stopped run.
 """
 
 import argparse
@@ -34,6 +37,7 @@ from typing import Any
 from openai import AsyncOpenAI
 from sqlalchemy.orm import Session
 
+from jobagent.adapters.email_alerts import AlertInbox, GmailAlertInbox
 from jobagent.core import healthcheck
 from jobagent.core.ci import in_ci
 from jobagent.core.clock import now_utc
@@ -57,20 +61,23 @@ from jobagent.core.registry import (
 from jobagent.core.settings import Settings
 from jobagent.core.timing import StepTimer
 from jobagent.core.tokens import Tokenizer, TokenizerError, ensure_encoding_file, load_tokenizer
+from jobagent.db import commands as command_store
 from jobagent.db import repo, run_times
 from jobagent.db import startup_boards as board_store
 from jobagent.db import yc_jobs as yc_store
 from jobagent.db.session import make_engine
 from jobagent.digest.footer import footer_text
-from jobagent.digest.gmail import GmailMailer, Mailer, missing_gmail_settings
+from jobagent.digest.gmail import GmailMailer, Mailer, gmail_service, missing_gmail_settings
 from jobagent.digest.render import write_digest
-from jobagent.digest.select import Digest, select_digest
+from jobagent.digest.replies import reply_block
+from jobagent.digest.select import Digest, ReplyBlock, select_digest
 from jobagent.digest.send import deliver, reconcile
 from jobagent.digest.startups import StartupLines, startup_lines
 from jobagent.ingest.yc_directory import ingest_if_due
 from jobagent.pipeline import startup_boards as startup_boards_
 from jobagent.pipeline import yc_jobs as yc_jobs_
 from jobagent.pipeline.board_detect import run_detection
+from jobagent.pipeline.commands import read_replies
 from jobagent.pipeline.crawl import CrawlResult, SourceOutcome, StartupCrawl, crawl
 from jobagent.pipeline.dedupe import DedupeKey, merge_yc_duplicates, stored_key
 from jobagent.pipeline.filter import FilterReport, filter_jobs
@@ -643,6 +650,39 @@ async def suggest_step(
     return run.report.summary()
 
 
+COMMANDS_OFF = "commands: off (COMMANDS_ENABLED=false)"
+InboxFactory = Callable[[Settings], AlertInbox]
+
+
+def _inbox(settings: Settings) -> AlertInbox:
+    return GmailAlertInbox(gmail_service(settings))
+
+
+def commands_step(session: Session, settings: Settings, inbox_factory: InboxFactory = _inbox) -> str:
+    """Read and apply my replies, then record how the reading went (db/commands.reading_warning). Counts
+    only. Any failure is a summary line and never stops the run; the type only, never the message."""
+    if not settings.commands_on:
+        return COMMANDS_OFF
+    missing = missing_gmail_settings(settings)
+    if missing:
+        return f"commands: not read, missing {', '.join(missing)}"
+    counts: dict[str, int] = {}
+    try:
+        report = read_replies(session, inbox_factory(settings), settings.require("digest_to"), now_utc())
+        error, line, counts = report.failure, report.summary(), report.counts()
+    except Exception as exc:  # e.g. the database
+        session.rollback()
+        error = type(exc).__name__
+        line = f"commands: failed ({error})"
+    try:
+        command_store.record_reading(session, ok=error is None, counts=counts, error=error)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        line += f"; not recorded ({type(exc).__name__})"
+    return line
+
+
 def signals_step(session: Session) -> str:
     """Signals from what this run stored (pipeline/signals), committed on their own. Any failure is
     reported in the run summary as "signals: failed (<ErrorType>)" and never stops ranking or the
@@ -709,6 +749,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             partial = bool(args.company)
             if not args.dry_run and not partial:
                 start_clock(session, clock)
+            command_note = None
+            if not args.dry_run and not partial:
+                with clock.timer.step("reply commands"):
+                    command_note = commands_step(session, settings)
             yc = yc_step(yc_config, all_companies, dry_run=args.dry_run, partial=partial)
             boards = board_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
             startup = startup_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
@@ -729,7 +773,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             time_lines = finish_clock(session, clock)
     finally:
         engine.dispose()
-    for note in (output.yc_note, output.board_note, output.startup_note, output.yc_jobs_note):
+    for note in (command_note, output.yc_note, output.board_note, output.startup_note, output.yc_jobs_note):
         if note:
             print(note)
     print(format_summary(output.crawl, output.signal_note))
@@ -802,6 +846,7 @@ def write_and_count(digest: Digest) -> tuple[str, Path]:
     return f"{format_digest_counts(digest)}; {path.stat().st_size / 1024:.0f} KB", path
 
 
+REPLIES_FAILED = "The results of your reply commands could not be shown in this run."
 STARTUPS_FAILED = "Hot signals and Take your shot could not be built in this run."
 
 
@@ -817,13 +862,22 @@ def next_digest(
     line only)."""
     lines: list[str] = []
     warnings: tuple[str, ...] = ()
-    startups, footer = StartupLines(), None
+    startups, footer, replies = StartupLines(), None, ReplyBlock()
     try:
         slow = run_times.warning(session, clock or run_times.RunClock(StepTimer()), now)
         warnings += (slow,) if slow else ()
     except Exception as exc:
         session.rollback()
         lines.append(f"run times: warning failed ({type(exc).__name__})")
+    try:
+        replies = reply_block(session)
+        unread = command_store.reading_warning(session) if settings.commands_on else None
+        warnings += (unread,) if unread else ()
+    except Exception as exc:  # also a preview before migration 0017; the results wait for the next digest
+        session.rollback()
+        replies = ReplyBlock()
+        lines.append(f"commands block: failed ({type(exc).__name__})")
+        warnings += (REPLIES_FAILED,)
     jobs = select_digest(session, profile.effective_hash, now.date())  # the job sections alone
     try:
         startups = startup_lines(
@@ -852,7 +906,8 @@ def next_digest(
         hot=startups.hot,
         shots=startups.shots,
         footer=footer,
-        commands=bool(settings.commands_enabled),
+        commands=settings.commands_on,
+        replies=replies,
     )
     return digest, lines
 

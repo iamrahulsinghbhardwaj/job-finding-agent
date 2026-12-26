@@ -184,7 +184,7 @@ def test_every_step_name_has_plain_words() -> None:
 
     source = inspect.getsource(run_job) + inspect.getsource(crawl)
     names = set(re.findall(r'timer\.(?:step|add)\(\s*"([^"]+)"', source))
-    assert len(names) == 12
+    assert len(names) == 13
     assert names == set(run_times.PLAIN)
 
 

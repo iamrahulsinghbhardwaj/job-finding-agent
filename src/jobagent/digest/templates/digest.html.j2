@@ -13,6 +13,18 @@
 <tr><td style="padding:12px 20px 20px;font:14px/1.4 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#18181b;">
 <div style="font-size:20px;font-weight:700;padding-top:8px;">{{ digest.subject }}</div>
 <div style="font-size:13px;color:#71717a;">Job digest &middot; {{ digest.today.strftime("%a %d %b %Y") }}</div>
+{% if digest.replies.lines %}
+<div style="font-size:16px;font-weight:700;border-bottom:2px solid #e4e4e7;padding:16px 0 6px;">{{ digest.replies.title }}</div>
+{% for line in digest.replies.lines %}
+<div style="font-size:13px;padding-top:6px;">{% if line.ok %}<span style="color:#15803d;">&#10003;</span>{% else %}<span style="color:#b91c1c;">&#10007; Not applied:</span>{% endif %} {% if line.typed %}<b>{{ line.typed }}</b>{% if line.email %} ({{ line.email }}){% endif %}: {% endif %}{{ line.text }}</div>
+{% endfor %}
+{% if digest.replies.closes %}
+<div style="font-size:12px;color:#71717a;padding-top:6px;">{{ closed_note }}</div>
+{% endif %}
+{% if digest.replies.fixable %}
+<div style="font-size:12px;color:#71717a;padding-top:6px;">{{ reply_fix }}</div>
+{% endif %}
+{% endif %}
 {% for warning in digest.warnings %}
 <div style="margin-top:12px;padding:8px 10px;border-radius:6px;background:#fef3c7;color:#92400e;font-size:13px;">&#9888; {{ warning|link_addresses }}</div>
 {% endfor %}
