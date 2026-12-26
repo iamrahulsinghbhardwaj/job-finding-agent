@@ -38,6 +38,18 @@ ENGINEERING_WORDS: tuple[str, ...] = (
     "member of technical staff",  # OpenAI's standard title
 )
 
+# AI application work: wanted, in any engineering title.
+AI_WORDS: tuple[str, ...] = (
+    "applied ai",
+    "llm",
+    "llms",
+    "genai",
+    "gen ai",
+    "generative ai",
+    "ai agent",
+    "ai agents",
+)
+
 # ...and match at least one of these...
 TITLE_KEYWORDS: tuple[str, ...] = (
     "senior",
@@ -46,10 +58,14 @@ TITLE_KEYWORDS: tuple[str, ...] = (
     "platform",
     "distributed systems",
     "ai engineer",
-    "ml engineer",
-    "machine learning engineer",
+    "ai ml engineer",  # "ML Engineer" alone is dropped, see ML_ENGINEER_WORDS
+    "ai machine learning engineer",
+    "ai and ml engineer",
+    "ai and machine learning engineer",
+    *AI_WORDS,
     "ml infra",
     "ml infrastructure",
+    "machine learning infra",
     "machine learning infrastructure",
 )
 
@@ -102,6 +118,25 @@ STUDENT_WORDS: tuple[str, ...] = (
     "trainee",
 )
 STUDENT_EXEMPT: tuple[str, ...] = ("senior",)
+
+# Machine Learning Engineer roles are dropped (all tiers), "Senior" and "Founding" included, unless the
+# title also names AI application work or ML platform / infrastructure, which is backend work. "Platform"
+# alone does not save one: "Machine Learning Engineer, Growth Platform" is an ML role on a product team.
+ML_ENGINEER_WORDS: tuple[str, ...] = ("ml engineer", "machine learning engineer")
+ML_ENGINEER_EXEMPT: tuple[str, ...] = (
+    "ai engineer",
+    "ai ml engineer",
+    "ai machine learning engineer",
+    "ai and ml engineer",
+    "ai and machine learning engineer",
+    *AI_WORDS,
+    "ml platform",
+    "ml engineer platform",
+    "machine learning platform",
+    "machine learning engineer platform",
+)
+# These save one wherever they stand, and count as its title keyword: "ML Engineer, Training Infrastructure".
+ML_INFRA_WORDS: tuple[str, ...] = ("infra", "infrastructure")
 
 # A title asking for one of these languages is dropped (all tiers; filter.needs_language): "French
 # Speaking", "German and English speaker", "fluent in Dutch", "bilingual engineer". Kept: English alone

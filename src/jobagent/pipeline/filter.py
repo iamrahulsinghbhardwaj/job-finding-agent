@@ -6,7 +6,8 @@ The rules run in a fixed order and the first one that fails is the reason:
    with no country fails for Tier 1 and Other (reason "remote_unspecified") and passes for Tier 1
    Startups, which have no location filter (reason "remote_unspecified": label it in the digest).
 2. excluded words (Staff, Principal, Manager, Director, VP, Head of, Intern, Co-op, Contract, ...) and
-   a required language other than English ("French Speaking").
+   a required language other than English ("French Speaking"); Machine Learning Engineer roles, unless
+   they are AI application or ML platform / infrastructure work.
 3. an engineering word (engineer, developer, member of technical staff).
 4. a title keyword, or SDE2 (canonical "Software Engineer" at a level in SDE2_LEVELS);
    Tier 1 Startups also accept "founding". Failing those, a plain title (PLAIN_TITLES:
@@ -114,7 +115,7 @@ def _check(
     if prefiltered:
         return True, location
     keywords = cfg.TITLE_KEYWORDS + (cfg.STARTUP_TITLE_KEYWORDS if tier is Tier.T1_STARTUP else ())
-    if not is_sde2 and not any(_has(title, word) for word in keywords):
+    if not is_sde2 and not _ml_infrastructure(title) and not any(_has(title, word) for word in keywords):
         if not any(_has(title, word) for word in cfg.PLAIN_TITLES):
             return False, TITLE
         if years[0] is None:
@@ -141,6 +142,9 @@ def title_rejection(title: str) -> str | None:
         for word in cfg.STUDENT_WORDS:
             if _has(allowed, word):
                 return f"excluded:{word}"
+    ml_word = ml_engineer_word(title_words)
+    if ml_word is not None and not _ml_infrastructure(title_words):
+        return f"excluded:{ml_word}"
     if needs_language(title_words):
         return LANGUAGE_REQUIRED
     if not any(_has(title_words, word) for word in cfg.HARDWARE_EXEMPT):
@@ -150,6 +154,27 @@ def title_rejection(title: str) -> str | None:
     if not any(_has(title_words, word) for word in cfg.ENGINEERING_WORDS):
         return NOT_ENGINEERING
     return None
+
+
+def ml_engineer_word(title_words: str) -> str | None:
+    """The phrase that makes a title (in words() form) a Machine Learning Engineer role; None if it is
+    not one, or names AI application or ML platform work too."""
+    if any(_has(title_words, word) for word in cfg.ML_ENGINEER_EXEMPT):
+        return None
+    return next((word for word in cfg.ML_ENGINEER_WORDS if _has(title_words, word)), None)
+
+
+def is_unwanted_ml_role(title: str) -> bool:
+    """Engineering, but dropped only for being a Machine Learning Engineer role."""
+    word = ml_engineer_word(words(title))
+    return word is not None and title_rejection(title) == f"excluded:{word}"
+
+
+def _ml_infrastructure(title_words: str) -> bool:
+    """A Machine Learning Engineer title about infrastructure: backend work, wanted."""
+    return any(_has(title_words, word) for word in cfg.ML_ENGINEER_WORDS) and any(
+        _has(title_words, word) for word in cfg.ML_INFRA_WORDS
+    )
 
 
 def needs_language(title_words: str) -> bool:

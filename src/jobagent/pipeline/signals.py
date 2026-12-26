@@ -3,6 +3,7 @@
 - new_batch: yc_batch is one of the two newest batches we hold that have started (YC lists a few
   companies of future batches early: those do not count); dated by the batch's start.
 - first_eng_post: the company's earliest engineering job, if it is a new posting; dated by first_seen.
+  A Machine Learning Engineer post gives no signal, but counts as the first post.
 - new_role: an engineering job first seen in the last NEW_ROLE_DAYS, if it is a new posting.
 - team_growth: team_size is GROWTH_PERCENT or more above AND GROWTH_MIN_PEOPLE or more people above the
   size stored GROWTH_AFTER or longer ago; dated when the new size was stored.
@@ -31,7 +32,7 @@ from jobagent.db import signals as store
 from jobagent.db.models import Company, Job, Source
 from jobagent.db.repo import CONFIRMED
 from jobagent.ingest.yc_directory import Batch, parse_batch
-from jobagent.pipeline.filter import title_rejection
+from jobagent.pipeline.filter import is_unwanted_ml_role, title_rejection
 
 LATEST_BATCHES = 2  # the newest started batch we hold and the one before it
 NEW_ROLE_DAYS = 7
@@ -124,7 +125,9 @@ def _job_signals(session: Session, now: datetime, report: SignalReport) -> None:
     ).all()
     engineering = [r for r in rows if is_engineering(r.title)]
     earliest: dict[int, Any] = {}
-    for r in sorted(engineering, key=lambda r: (r.first_seen, r.id)):
+    # a Machine Learning Engineer post gives no signal, but it was the first: a later one is not
+    posts = [r for r in rows if is_engineering(r.title) or is_unwanted_ml_role(r.title)]
+    for r in sorted(posts, key=lambda r: (r.first_seen, r.id)):
         earliest.setdefault(r.company_id, r)
     since = now - timedelta(days=NEW_ROLE_DAYS)
     for r in engineering:

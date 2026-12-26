@@ -118,6 +118,18 @@ def test_first_engineering_post_after_a_board_with_none(session: Session) -> Non
     assert report.added == {"first_eng_post": 1, "new_role": 2}
 
 
+def test_an_ml_engineer_post_gives_no_signal_but_was_the_first(session: Session) -> None:
+    first, second, third = runs(session, 3)
+    company = startup(session)
+    source = board(session, company, first)
+    add_job(session, company, source, "ml", "Founding ML Engineer", second, NOW - timedelta(days=2))
+    add_job(session, company, source, "be", "Backend Engineer", third, NOW - timedelta(days=1))
+
+    detect(session, NOW)
+
+    assert signals(session) == [("new_role", "be", "Backend Engineer")]  # not "first engineering role"
+
+
 def test_new_role_only_within_7_days_and_only_engineering(session: Session) -> None:
     first, later = runs(session, 2)
     company = startup(session)
