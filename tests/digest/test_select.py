@@ -155,9 +155,35 @@ def test_every_merged_id_counts_as_emailed() -> None:
 # --- lines -------------------------------------------------------------------------------------
 
 
-def test_rule_fallback_is_flagged() -> None:
-    [line] = section(build_digest([row(1, 60, model=RULE_MODEL)], TODAY), INDIA).lines
-    assert line.rule
+def test_a_job_the_ai_could_not_rank_is_not_shown_or_counted() -> None:
+    assert build_digest([row(1, 60, model=RULE_MODEL)], TODAY) is None
+    digest = build_digest([row(1, 60, model=RULE_MODEL), row(2, 80)], TODAY)
+    assert digest is not None
+    assert (digest.job_ids, digest.waiting, digest.subject) == ({2}, 0, "1 new: 1 Tier 1")
+
+
+@pytest.mark.parametrize("fit", ["Medium", "Low"])
+def test_an_unranked_identical_posting_counts_as_the_ranked_one(fit: str) -> None:
+    rows = [
+        row(1, 70, model=RULE_MODEL, fit=fit, title="X", description_hash="h"),
+        row(2, 60, title="X", description_hash="h"),
+    ]
+    digest = build_digest(rows, TODAY)
+    assert digest is not None
+    assert digest.job_ids == {1, 2}  # never emailed a second time
+    [line] = section(digest, INDIA).lines
+    assert line.score == 60  # the AI's score, not the rough one
+
+
+def test_a_ranking_alert_makes_an_email_and_comes_first() -> None:
+    alert = "AI ranking failed: OpenAI credit is empty, 40 jobs are waiting."
+    alone = build_digest([], TODAY, ("other",), rank_alert=alert)
+    assert alone is not None
+    assert (alone.subject, alone.warnings, alone.rank_alert) == ("AI ranking failed", (alert, "other"), True)
+    with_job = build_digest([row(1, 80)], TODAY, rank_alert=alert)
+    assert with_job is not None
+    assert with_job.subject == "1 new: 1 Tier 1"
+    assert build_digest([], TODAY, ("other",)) is None  # any other warning still sends nothing alone
 
 
 def test_order_is_score_then_newest() -> None:

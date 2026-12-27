@@ -196,7 +196,10 @@ def save_fits(session: Session, fits: Sequence[CachedFit]) -> None:
 
 def latest_effective_hash(session: Session) -> str | None:
     """The effective profile hash of the newest ranking (the last run's profile), or None."""
-    stmt = select(Ranking.effective_profile_hash).order_by(Ranking.ranked_at.desc(), Ranking.id.desc())
+    stmt = select(Ranking.effective_profile_hash).where(
+        Ranking.effective_profile_hash != repo.NO_PROFILE_HASH
+    )
+    stmt = stmt.order_by(Ranking.ranked_at.desc(), Ranking.id.desc())
     return session.scalars(stmt.limit(1)).first()
 
 

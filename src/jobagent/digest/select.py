@@ -26,6 +26,9 @@ Every job section follows one rule: all High jobs in full; the top MEDIUM_FULL M
 every other Medium job as a compact row (score, company, title, city, link). Everything shown counts as
 emailed once it is sent.
 
+A job the AI could not rank (model "rule") is never shown on its own: it waits for a run that ranks it
+(pipeline/rank, db/rank_warning). An identical posting of a ranked job still counts as that job.
+
 Exact duplicates (same company, title, city and description hash) are one line: the best score,
 "+N identical posting(s)", and every job id. Jobs without a description hash are never merged.
 """
@@ -34,7 +37,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from jobagent.db import repo
@@ -77,7 +80,6 @@ class DigestLine:
     reason: str
     url: str  # from source data, never from the LLM
     star: bool = False  # Europe: the company has a US transfer path
-    rule: bool = False  # scored by the rule fallback, not the LLM
     title_only: bool = False  # no description was available: ranked on title and location only
     visa: str | None = None  # startup lines only: the visa label
     pay: str | None = None  # the board's pay text, else the structured salary
@@ -206,6 +208,7 @@ class Digest:
     waiting: int = 0  # job lines left for the next emails (MAX_LINES)
     waiting_ids: frozenset[int] = frozenset()  # their job ids: not emailed, and not in Hot signals either
     board_ids: tuple[int, ...] = ()  # the sources a warning is about, recorded before sending
+    rank_alert: bool = False  # the first warning is about AI ranking (db/rank_warning): recorded too
 
     @property
     def waiting_text(self) -> str | None:
@@ -289,8 +292,9 @@ def select_digest(
     commands: bool = False,
     replies: ReplyBlock = ReplyBlock(),
     board_ids: tuple[int, ...] = (),
+    rank_alert: str | None = None,
 ) -> Digest | None:
-    """The next digest, or None when there is nothing new to send (no job and no company)."""
+    """The next digest, or None when there is nothing new to send (no job, no company, no rank_alert)."""
     emailed = emailed_job_ids(session)
     rows = [r for r in _rows(session, effective_profile_hash) if r.job_id not in emailed]
     return build_digest(
@@ -303,6 +307,7 @@ def select_digest(
         commands=commands,
         replies=replies,
         board_ids=board_ids,
+        rank_alert=rank_alert,
     )
 
 
@@ -317,24 +322,30 @@ def build_digest(
     commands: bool = False,
     replies: ReplyBlock = ReplyBlock(),
     board_ids: tuple[int, ...] = (),
+    rank_alert: str | None = None,
 ) -> Digest | None:
-    """Pure: qualified rows -> sections, merged and ordered; None when empty."""
+    """Pure: qualified rows -> sections, merged and ordered; None when empty. The warning `rank_alert`
+    comes first and makes an email on its own."""
     by_section: dict[str, list[DigestRow]] = {name: [] for name in SECTIONS}
     for row in rows:
         section = _section_of(row)
-        if section is not None and row.fit in FITS:  # Low never goes out, whatever the caller passed
+        # Low never goes out, whatever the caller passed; a rule score says nothing (see below)
+        if section is not None and (row.fit in FITS or row.model == RULE_MODEL):
             by_section[section].append(row)
     lines = {
-        name: [_line(group, today, stars=name == EUROPE) for group in _merge(items)]
+        name: [_line(group, today, stars=name == EUROPE) for group in _merge(items) if _ranked(group)]
         for name, items in by_section.items()
     }
     shown = _capped(lines)
     waiting = [line for name in SECTIONS for line in lines[name] if line not in shown[name]]
     sections = [_section(name, kept) for name, kept in shown.items() if kept]
     companies = len(hot) + len(shots)
-    if not sections and not companies:
+    if not sections and not companies and rank_alert is None:
         return None
     subject = subject_for(sections, len(shots), len(hot))
+    if rank_alert is not None:
+        warnings = (rank_alert, *warnings)
+        subject = subject or rank_alert.partition(":")[0]
     return Digest(
         sections,
         subject,
@@ -348,6 +359,7 @@ def build_digest(
         waiting=len(waiting),
         waiting_ids=frozenset(i for line in waiting for i in line.job_ids),
         board_ids=board_ids,
+        rank_alert=rank_alert is not None,
     )
 
 
@@ -433,7 +445,7 @@ def _rows(session: Session, effective_profile_hash: str) -> list[DigestRow]:
         .join(Company, Company.id == Job.company_id)
         .where(
             Ranking.effective_profile_hash == effective_profile_hash,
-            Ranking.fit.in_(FITS),
+            or_(Ranking.fit.in_(FITS), Ranking.model == RULE_MODEL),
             Job.status == repo.ACTIVE,
             Company.tier.in_((T1, T1_STARTUP)),
             Company.review_status == "confirmed",  # unreviewed: only in the Unreviewed section
@@ -548,8 +560,13 @@ def _merge(rows: list[DigestRow]) -> list[list[DigestRow]]:
     return list(groups.values())
 
 
+def _ranked(group: list[DigestRow]) -> list[DigestRow]:
+    """The postings the AI ranked."""
+    return [r for r in group if r.model != RULE_MODEL]
+
+
 def _line(group: list[DigestRow], today: date, *, stars: bool) -> DigestLine:
-    best = max(group, key=lambda r: (r.score, -(r.job_id)))
+    best = max(_ranked(group), key=lambda r: (r.score, -(r.job_id)))
     location = place_name(best.city, best.country, best.location_raw)
     return DigestLine(
         job_ids=tuple(sorted(r.job_id for r in group)),
@@ -563,7 +580,6 @@ def _line(group: list[DigestRow], today: date, *, stars: bool) -> DigestLine:
         reason=best.reason,
         url=best.url,
         star=stars and best.us_transfer_path,
-        rule=best.model == RULE_MODEL,
         title_only=best.title_only,
         visa=best.visa_label if best.tier == T1_STARTUP else None,
         tag=_tag(best),

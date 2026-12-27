@@ -8,9 +8,11 @@ Prompt layout, built for OpenAI's prompt caching (it caches an identical prefix 
    board: the rubric tells the model to treat it as data only, and any tag inside it is removed.
 
 Each job: up to ATTEMPTS calls (Structured Outputs into RankResult), within a per-run token budget;
-a job the budget cannot cover, or whose calls all fail, gets the rule score instead (model "rule"),
-which the next run replaces with an LLM ranking. Fit is derived from the score (FIT_BANDS), so the
-two never disagree. Nothing here logs job or profile text: counts only.
+a job the budget cannot cover, or whose calls all fail, gets the rule score instead (model "rule").
+That score is a marker, never emailed: the job waits, and every run tries it again (_waiting_jobs)
+even when its board is not read that day. Empty credit or a refused key stops the calls for the
+whole run. Fit is derived from the score (FIT_BANDS), so the two never disagree. Nothing here logs
+job or profile text: counts only.
 """
 
 import asyncio
@@ -18,21 +20,26 @@ import logging
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, ValidationError, field_validator
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from jobagent.core import llm
 from jobagent.core.contracts import JobSource
-from jobagent.core.models import Company, NormalizedJob, Tier, VisaLabel
+from jobagent.core.models import Company, NormalizedJob, RawJob, Tier, VisaLabel
 from jobagent.core.tokens import Tokenizer, count, truncate
+from jobagent.db import models as db
 from jobagent.db import repo
+from jobagent.db.rank_warning import BUDGET
 from jobagent.pipeline import filter_config as cfg
 from jobagent.pipeline.filter import can_apply, passes, with_details, words
+from jobagent.pipeline.normalize import normalize
 from jobagent.pipeline.profile import ProfileSync
 from jobagent.pipeline.profile_schema import CandidateProfile
 from jobagent.pipeline.visa import visa_label
@@ -132,7 +139,7 @@ class Ranked:
     fit: Fit
     reason: str
     model: str  # the LLM model, or RULE_MODEL
-    fallback: str | None = None  # why the rule score was used: "budget" or "llm_error"
+    fallback: str | None = None  # why the AI did not rank it: BUDGET or an llm reason
     truncated: bool = False
     fit_mismatch: bool = False  # the model's fit disagreed with its score (score won)
 
@@ -159,7 +166,8 @@ class TokenBudget:
 class RankReport:
     """Counts only: safe for public logs."""
 
-    candidates: int = 0  # survivors without an LLM ranking for this effective profile
+    candidates: int = 0  # jobs without an LLM ranking for this effective profile
+    retried: int = 0  # of those, jobs an earlier run could not rank and this crawl did not read
     llm: int = 0
     fallback: Counter[str] = field(default_factory=Counter)
     truncated: int = 0
@@ -291,16 +299,20 @@ async def rank_jobs(
         "max_completion_tokens": MAX_OUTPUT_TOKENS,
         **dict(options or {}),
     }
+    hopeless: list[str] = []  # why every further call would fail, once one call said so
 
     async def one(item: RankInput) -> Ranked:
         messages, cut = build_messages(profile, item.job, item.company, tokenizer)
         reserve = prompt_tokens(tokenizer, messages) + MAX_OUTPUT_TOKENS
-        fallback = "llm_error"
+        fallback = llm.UNUSABLE
         async with semaphore:  # held for both attempts, so a retry keeps its place in the priority order
             for _ in range(ATTEMPTS):
+                if hopeless:
+                    fallback = hopeless[0]
+                    break
                 # Reserved when the job's turn comes: jobs still waiting must not hold the budget.
                 if not budget.reserve(reserve):
-                    fallback = "budget"
+                    fallback = BUDGET
                     break
                 try:
                     result, call = await llm.parse(
@@ -316,6 +328,9 @@ async def rank_jobs(
                     spent = exc.call.input_tokens + exc.call.output_tokens if exc.call else 0
                     budget.settle(reserve, spent)
                     log.info("rank job %d: attempt failed: %s", item.job_id, exc)
+                    fallback = exc.reason
+                    if exc.reason in llm.HOPELESS:
+                        hopeless.append(exc.reason)
                     continue
                 budget.settle(reserve, call.input_tokens + call.output_tokens)
                 fit = fit_for(result.score)
@@ -351,7 +366,7 @@ def rank_priority(job: NormalizedJob, company: Company) -> int:
     companies.yaml), 1 startup jobs I can apply to (India, Europe hubs, remote including India) and
     startup jobs with no country (bare "Remote" or an unreadable location: the digest puts them
     under Can apply too), 2 other startup jobs. rank_jobs reserves budget in input order, so later
-    groups get what is left; the rest get the rule score now and an LLM ranking in a later run."""
+    groups get what is left; the rest wait for a later run."""
     if company.tier is not Tier.T1_STARTUP:
         return 0
     return 1 if can_apply(job) or not job.countries else 2
@@ -378,9 +393,11 @@ async def rank_survivors(
     run_id: int,
     options: Mapping[str, Any] | None = None,
     concurrency: int = CONCURRENCY,
+    retry_waiting: bool = True,
 ) -> RankRun:
-    """Rank survivors without an LLM ranking for this effective profile; store rows and the run's
-    cost; persist survivors' descriptions. Flushes, never commits."""
+    """Rank survivors without an LLM ranking for this effective profile, and the jobs earlier runs could
+    not rank (retry_waiting; off for --company runs); store rows and the run's cost; persist survivors'
+    descriptions. Flushes, never commits."""
     report = RankReport(budget_limit=token_budget)
     jobs = list(survivors)
     ids = repo.job_ids_for(session, ((j.company_slug, j.source_job_id) for j in jobs))
@@ -402,6 +419,13 @@ async def rank_survivors(
         session, (job_id for job_id, _ in live), profile.effective_hash, exclude_model=RULE_MODEL
     )
     todo = [(job_id, job) for job_id, job in live if job_id not in ranked]
+    waiting: list[RankInput] = []
+    if retry_waiting:
+        seen = {job_id for job_id, _ in live}
+        waiting = _waiting_jobs(session, profile.effective_hash, companies, skip=seen)
+    companies = {**{w.company.slug: w.company for w in waiting}, **companies}
+    todo += [(w.job_id, w.job) for w in waiting]
+    report.retried = len(waiting)
     todo.sort(key=lambda item: rank_priority(item[1], companies[item[1].company_slug]))  # stable
     report.candidates = len(todo)
 
@@ -462,7 +486,7 @@ async def rank_survivors(
     )
     repo.set_run_cost(session, run_id, ledger.cost_usd)
     log.info(
-        "rank: %d candidates, %d by LLM, %d rule (%s), cached %.0f%% of %d input tokens, $%.4f",
+        "rank: %d candidates, %d by LLM, %d waiting (%s), cached %.0f%% of %d input tokens, $%.4f",
         report.candidates,
         report.llm,
         sum(report.fallback.values()),
@@ -472,6 +496,102 @@ async def rank_survivors(
         ledger.cost_usd,
     )
     return RankRun(results, report)
+
+
+def hold_unranked(session: Session, survivors: Iterable[NormalizedJob]) -> set[int]:
+    """No profile, so nothing can be ranked: keep this crawl's jobs the AI has never ranked, with their
+    text, for the next run (_waiting_jobs). A later crawl may not bring them. Their ids. Flushes."""
+    jobs = list(survivors)
+    found = repo.job_ids_for(session, ((j.company_slug, j.source_job_id) for j in jobs))
+    active = {
+        found[key][0]: job
+        for job in jobs
+        if (key := (job.company_slug, job.source_job_id)) in found and found[key][1] == repo.ACTIVE
+    }
+    held = set(active) - repo.ranked_job_ids(session, active, None, exclude_model=RULE_MODEL)
+    held -= repo.held_job_ids(session)
+    texts = {i: job.description_text for i, job in active.items() if i in held and job.description_text}
+    repo.save_descriptions(session, texts)
+    marker = {
+        "profile_version": 0,
+        "effective_profile_hash": repo.NO_PROFILE_HASH,
+        "model": RULE_MODEL,
+        "score": 0,
+        "fit": "Low",
+        "reason": "Not ranked yet.",
+    }
+    repo.upsert_rankings(session, [{"job_id": i, **marker} for i in sorted(held)])
+    return held
+
+
+def _waiting_jobs(
+    session: Session, effective_hash: str, companies: Mapping[str, Company], *, skip: AbstractSet[int]
+) -> list[RankInput]:
+    """Active jobs an earlier run gave only the rule score, for this profile or an older one (a new CV must
+    not lose them), rebuilt from the database: startup boards and YC pages are read in turns, so the next
+    crawl may not bring them. Not those ranked for this profile since, those already emailed, nor any that
+    no longer pass the filter."""
+    marked = select(db.Ranking.job_id).where(db.Ranking.model == RULE_MODEL)
+    ranked = select(db.Ranking.job_id).where(
+        db.Ranking.effective_profile_hash == effective_hash, db.Ranking.model != RULE_MODEL
+    )
+    stmt = (
+        select(db.Job, db.Company, db.Source.platform, db.Source.tenant)
+        .join(db.Company, db.Company.id == db.Job.company_id)
+        .join(db.Source, db.Source.id == db.Job.source_id)
+        .where(
+            db.Job.id.in_(marked),
+            db.Job.id.not_in(ranked),
+            db.Job.status == repo.ACTIVE,
+            db.Company.review_status == repo.CONFIRMED,
+        )
+        .order_by(db.Job.id)
+    )
+    rows = [row for row in session.execute(stmt).all() if row[0].id not in skip]
+    emailed = repo.held_job_ids(session) if rows else frozenset()
+    out: list[RankInput] = []
+    for job, company, platform, tenant in rows:
+        if job.id in emailed:
+            continue
+        try:
+            known = companies.get(company.slug) or _company(company)
+            rebuilt = _rebuilt(job, company.slug, f"{platform}:{tenant}")
+        except ValidationError:  # a stored value today's models refuse
+            log.warning("rank: job %d could not be read back", job.id)
+            continue
+        if passes(rebuilt, known)[0]:
+            out.append(RankInput(job.id, rebuilt, known))
+    return out
+
+
+def _company(row: db.Company) -> Company:
+    return Company(
+        slug=row.slug,
+        name=row.name,
+        tier=Tier(row.tier),
+        india_presence=row.india_presence,
+        europe_presence=row.europe_presence,
+        us_transfer_path=row.us_transfer_path,
+        sources=[],
+    )
+
+
+def _rebuilt(job: db.Job, slug: str, source: str) -> NormalizedJob:
+    raw = RawJob(
+        source_job_id=job.source_job_id,
+        company_slug=slug,
+        title=job.title,
+        location_raw=job.location_raw,
+        url=HttpUrl(job.url),
+        posted_at=job.posted_at,
+        raw={},
+        has_description=job.description_text is not None,
+        description_text=job.description_text or "",
+        min_yoe=job.min_yoe,
+        max_yoe=job.max_yoe,
+        visa_text=job.visa_text,
+    )
+    return normalize(raw, source=source)
 
 
 async def _with_full_posting(

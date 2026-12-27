@@ -698,10 +698,14 @@ def save_descriptions(session: Session, texts: Mapping[int, str]) -> int:
     return len(rows)
 
 
+# The profile hash of a job held back when no profile could be built (pipeline/rank.hold_unranked)
+NO_PROFILE_HASH = "none"
+
+
 def ranked_job_ids(
-    session: Session, job_ids: Iterable[int], effective_profile_hash: str, *, exclude_model: str
+    session: Session, job_ids: Iterable[int], effective_profile_hash: str | None, *, exclude_model: str
 ) -> set[int]:
-    """Jobs already ranked for this effective profile, by any model except `exclude_model`
+    """Jobs already ranked for this effective profile (None: for any), by any model except `exclude_model`
     (the rule fallback, which the LLM should replace on a later run)."""
     ids = list(set(job_ids))
     ranked: set[int] = set()
@@ -710,8 +714,12 @@ def ranked_job_ids(
             session.scalars(
                 select(Ranking.job_id).where(
                     Ranking.job_id.in_(ids[start : start + _BATCH]),
-                    Ranking.effective_profile_hash == effective_profile_hash,
                     Ranking.model != exclude_model,
+                    *(
+                        [Ranking.effective_profile_hash == effective_profile_hash]
+                        if effective_profile_hash is not None
+                        else []
+                    ),
                 )
             )
         )

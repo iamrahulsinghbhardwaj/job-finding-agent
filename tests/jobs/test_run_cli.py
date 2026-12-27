@@ -160,7 +160,7 @@ def test_only_a_full_sending_run_judges_the_boards(
         pass
 
     async def crawled(*_: object) -> MagicMock:
-        return MagicMock(profile=None)
+        return MagicMock(profile=None, rank_failed=None)
 
     def last_step(*_: object) -> None:
         raise StopError

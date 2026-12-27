@@ -550,7 +550,9 @@ def test_take_your_shot_leaves_out_the_same_roles_but_keeps_the_company(session:
     [line] = found.shots
     assert [news.code for news in line.news] == [f"J{listed + 1}"]
     assert (found.held.ranked_low, found.held.in_this_email) == (1, 1)
-    assert "1 in this email's jobs, 0 already emailed, 1 ranked Low" in (found.summary() or "")
+    assert "1 in this email's jobs, 0 already emailed, 0 not ranked yet, 1 ranked Low" in (
+        found.summary() or ""
+    )
 
 
 def test_a_company_that_never_sponsors_is_left_out(session: Session) -> None:

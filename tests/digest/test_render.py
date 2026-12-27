@@ -12,7 +12,6 @@ from pathlib import Path
 
 from jobagent.digest.render import days_text, render_digest, render_text, write_digest
 from jobagent.digest.select import Digest, DigestRow, build_digest
-from jobagent.pipeline.rank import RULE_MODEL
 
 SNAPSHOT = Path(__file__).resolve().parents[1] / "fixtures" / "digest_snapshot.html"
 TODAY = date(2026, 11, 27)
@@ -48,7 +47,7 @@ def fixed_digest() -> Digest:
         row(3, 84, description_hash="dup", title="Platform Engineer"),
         row(4, 80, description_hash="dup", title="Platform Engineer"),  # identical posting of 3
         *(row(10 + i, 73 - i) for i in range(12)),  # 12 Medium: 10 full, 2 compact
-        row(30, 60, model=RULE_MODEL, reason="Rule score (no LLM): years fit, 2 of your main stack."),
+        row(30, 60, reason="Same stack, other domain."),
         row(40, 88, company="Beta Pay", country="IE", city="Dublin", us_transfer_path=True),
         row(41, 66, company="Gamma", country="GB", city="London", us_transfer_path=False, min_yoe=None),
     ]
@@ -85,17 +84,11 @@ def test_every_line_has_its_parts() -> None:
     assert "YOE n/a" in html
 
 
-def test_rule_fallback_rows_say_rule_score() -> None:
-    html = render_digest(fixed_digest())
-    assert html.count("rule score") == 1
-
-
 def test_compact_rows_have_no_reason() -> None:
     html = render_digest(fixed_digest())
     compact = html.split("More Medium matches")[1].split("Tier 1 — Europe")[0]
     assert "reason" not in compact
     assert compact.count("Apply</a>") == 3
-    assert "Rule score (no LLM)" not in compact
 
 
 def test_star_and_legend_in_europe_only() -> None:
@@ -142,7 +135,6 @@ def test_plain_text_part_mirrors_the_lines() -> None:
     assert text.startswith("18 new: 18 Tier 1\n")
     assert "91 High  Examplecorp - Software Engineer II" in text
     assert "    https://jobs.example.com/1" in text
-    assert "[rule score]" in text
     assert "More Medium matches (3):" in text
     assert "* Beta Pay - Backend Engineer 40" in text  # star in Europe
     assert "<" not in text  # no HTML

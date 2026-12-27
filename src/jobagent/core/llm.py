@@ -27,15 +27,26 @@ _PER_MILLION = Decimal(1_000_000)
 _SNAPSHOT = re.compile(r"-\d{4}-\d{2}-\d{2}$")  # "gpt-5.4-mini-2026-03-17" -> "gpt-5.4-mini"
 
 
+# Why a call failed (LlmError.reason)
+NO_CREDIT = "no_credit"
+BAD_KEY = "bad_key"
+RATE_LIMIT = "rate_limit"
+UNREACHABLE = "unreachable"
+UNUSABLE = "llm_error"  # refused, empty, or any other error
+HOPELESS = frozenset({NO_CREDIT, BAD_KEY})  # every further call would fail the same way
+_CREDIT_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"})
+
+
 class LlmError(Exception):
     """The call failed, was refused, or returned nothing usable. Message is safe to log.
 
     `call` is set when the request was answered (and billed) but unusable: refused, no output.
     """
 
-    def __init__(self, message: str, call: "LlmCall | None" = None) -> None:
+    def __init__(self, message: str, call: "LlmCall | None" = None, reason: str = UNUSABLE) -> None:
         super().__init__(message)
         self.call = call
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -124,7 +135,11 @@ async def parse[T: BaseModel](
         )
     except openai.APIStatusError as exc:
         # Status and error code only: OpenAI's message can quote the request.
-        raise LlmError(f"OpenAI HTTP {exc.status_code} ({_code(exc)}) for {purpose}") from None
+        raise LlmError(
+            f"OpenAI HTTP {exc.status_code} ({_code(exc)}) for {purpose}", reason=_reason(exc)
+        ) from None
+    except openai.APIConnectionError as exc:  # timeouts too
+        raise LlmError(f"OpenAI {type(exc).__name__} for {purpose}", reason=UNREACHABLE) from None
     except openai.OpenAIError as exc:
         raise LlmError(f"OpenAI {type(exc).__name__} for {purpose}") from None
     latency_ms = round((clock() - started) * 1000)
@@ -164,6 +179,16 @@ async def parse[T: BaseModel](
     if message.parsed is None:
         raise LlmError(f"no parsed output for {purpose}", call)
     return message.parsed, call
+
+
+def _reason(exc: openai.APIStatusError) -> str:
+    if _code(exc) in _CREDIT_CODES:
+        return NO_CREDIT
+    if exc.status_code in (401, 403):
+        return BAD_KEY
+    if exc.status_code == 429:
+        return RATE_LIMIT
+    return UNREACHABLE if exc.status_code >= 500 else UNUSABLE
 
 
 def _code(exc: openai.APIStatusError) -> str:

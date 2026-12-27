@@ -60,7 +60,7 @@ def days_text(days: int | None) -> str:
 
 
 def _tags(line: DigestLine) -> str:
-    return (" [rule score]" if line.rule else "") + (" [ranked on title only]" if line.title_only else "")
+    return " [ranked on title only]" if line.title_only else ""
 
 
 def place_text(line: DigestLine) -> str:
