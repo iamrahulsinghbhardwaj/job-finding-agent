@@ -13,7 +13,8 @@ Python 3.12 · uv · httpx (async) · tenacity · Pydantic v2 · pydantic-settin
 OpenAI Python SDK (AsyncOpenAI, Structured Outputs) · tiktoken · Jinja2 · Gmail API (google-api-python-client,
 google-auth-oauthlib) · pypdf · selectolax · Playwright (discovery only) · pytest + pytest-asyncio + respx · ruff ·
 pyright (basic).
-Not used: LangChain, LiteLLM, requests, BeautifulSoup, Docker, any vector DB.
+Not used: LangChain, LiteLLM, requests, BeautifulSoup, Docker (except the postgres:18 service container in CI and
+the restore test), any vector DB.
 
 ## Layout
 src/jobagent/
@@ -41,7 +42,8 @@ uv sync · uv run pytest · uv run ruff check --fix . · uv run ruff format . ·
   names only.
 - Never name Key Vault secrets, vaults, resource groups or subscriptions in repo files.
 - HTTP: PoliteClient (core/http.py: per-domain rate limit, retries) for crawling public sites and plain downloads
-  (the CV via its SAS URL, the tiktoken table). The SDKs for my own accounts' APIs (OpenAI, Gmail). No logins,
+  (the CV via its SAS URL, the tiktoken table). The SDKs for my own accounts' APIs (OpenAI, Gmail). Plain httpx for my own
+  Azure Blob backups (core/azure_blob.py) and the health-check pings. No logins,
   no CAPTCHA solving, no proxies.
 - If a site returns 403 or blocks you, stop and report. Do not work around it.
 - Type hints everywhere. Small functions. No global state except settings.

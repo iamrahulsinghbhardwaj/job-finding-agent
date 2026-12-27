@@ -62,7 +62,7 @@ from jobagent.core.registry import (
 from jobagent.core.settings import Settings
 from jobagent.core.timing import StepTimer
 from jobagent.core.tokens import Tokenizer, TokenizerError, ensure_encoding_file, load_tokenizer
-from jobagent.db import board_health, rank_warning, repo, run_times
+from jobagent.db import backups, board_health, rank_warning, repo, run_times
 from jobagent.db import commands as command_store
 from jobagent.db import startup_boards as board_store
 from jobagent.db import yc_jobs as yc_store
@@ -754,6 +754,16 @@ def stale_summary(results: Sequence[int | str]) -> str:
     return f"closed jobs: {closed:,} missing from {MISSED_RUNS} full crawls in a row{note}"
 
 
+def size_step(session: Session, settings: Settings) -> str:
+    """The database's size, for the run summary; a failure never stops the run."""
+    try:
+        limit = settings.storage_limit_mb or backups.DEFAULT_LIMIT_MB
+        return backups.size_line(backups.size_bytes(session), limit)
+    except Exception as exc:
+        session.rollback()
+        return f"database: size not read ({type(exc).__name__})"
+
+
 def health_step(session: Session, result: CrawlResult) -> str:
     """Remember which companies.yaml boards did not work this run (db/board_health). Full sending runs only.
     Counts only; a failure never stops the run."""
@@ -863,6 +873,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         failures=rank_failures(output),
                     )
             time_lines = finish_clock(session, clock)
+            size_note = size_step(session, settings)
     finally:
         engine.dispose()
     for note in (command_note, output.yc_note, output.board_note, output.startup_note, output.yc_jobs_note):
@@ -882,6 +893,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if digest_lines:
         print("\n" + "\n".join(digest_lines))
     print("\n" + "\n".join(time_lines))
+    print(size_note)
     code = digest_code
     if output.rank_note:
         print(f"\n{output.rank_note}", file=sys.stderr)
@@ -984,6 +996,14 @@ def next_digest(
     except Exception as exc:
         session.rollback()
         lines.append(f"board check: warning failed ({type(exc).__name__})")
+    notices: tuple[str, ...] = ()
+    try:
+        found = backups.notices(session, now, settings.storage_limit_mb or backups.DEFAULT_LIMIT_MB)
+        warnings += tuple(notice.text for notice in found)
+        notices = tuple(notice.key for notice in found)
+    except Exception as exc:
+        session.rollback()
+        lines.append(f"backup and storage warnings: failed ({type(exc).__name__})")
     rank_alert = None
     try:
         rank_alert = rank_warning.warning(session, failures, now.date())
@@ -999,6 +1019,7 @@ def next_digest(
             replies=replies,
             board_ids=board_ids,
             rank_alert=rank_alert,
+            notices=notices,
         )
         return digest, lines
     jobs = select_digest(session, profile.effective_hash, now.date())  # the job sections alone
@@ -1033,6 +1054,7 @@ def next_digest(
         replies=replies,
         board_ids=board_ids,
         rank_alert=rank_alert,
+        notices=notices,
     )
     return digest, lines
 

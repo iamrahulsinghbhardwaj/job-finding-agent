@@ -97,19 +97,22 @@ For GitHub Actions, add the same four values (`GMAIL_CLIENT_ID`, `GMAIL_CLIENT_S
 
 ## Running it (GitHub Actions)
 
-Two workflows in `.github/workflows/`:
+Three workflows in `.github/workflows/`:
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `run.yml` | 06:47 and 17:47 IST via an Azure Logic App, or by hand | migrate the DB, then crawl, filter, rank and email the digest |
+| `run.yml` | 06:47 and 17:47 IST via an Azure Logic App, or by hand | migrate the DB (after a backup), then crawl, filter, rank and email the digest |
+| `backup.yml` | after the evening timer run (the next morning if that failed), or by hand | back up the database; once a week, prove that the backup restores |
 | `ci.yml` | every push to `main` and every pull request | ruff, pyright, pytest with a Postgres 18 service container; fails if any database test is skipped |
 
 **Secrets** (*Settings → Secrets and variables → Actions → Secrets*):
 `DATABASE_URL`, `OPENAI_API_KEY`, `CV_BLOB_SAS_URL`, `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`,
-`GMAIL_REFRESH_TOKEN`, `DIGEST_TO`; optional: `PROFILE_OVERRIDES_SAS_URL`, `HEALTHCHECK_URL`.
+`GMAIL_REFRESH_TOKEN`, `DIGEST_TO`; optional: `PROFILE_OVERRIDES_SAS_URL`, `HEALTHCHECK_URL`;
+for backups (see "Backups"): `AZURE_TENANT_ID`, `BACKUP_CLIENT_ID`, `RESTORE_CLIENT_ID`, `BACKUP_ACCOUNT`,
+`BACKUP_CONTAINER`, `BACKUP_HEALTHCHECK_URL`.
 
 **Variables** (same page, *Variables* tab; not secret): `RANK_MODEL`, `PROFILE_MODEL`; optional:
-`RANK_TOKEN_BUDGET`, `SUGGEST_ENABLED`, `COMMANDS_ENABLED` (reply commands are on unless this is `false`);
+`RANK_TOKEN_BUDGET`, `STORAGE_LIMIT_MB` (the database plan's limit, default 1024), `SUGGEST_ENABLED`, `COMMANDS_ENABLED` (reply commands are on unless this is `false`);
 and `JOBAGENT_ENABLED`.
 
 **Reply commands.** Reply to a digest from the `DIGEST_TO` address, above the quoted email, one command per
@@ -117,8 +120,8 @@ line: `draft 2`, `skip 3 stack` (or `domain`, `stage`, `location`), `snooze 1`, 
 number is the company's number in the email you reply to. The next run applies them, and the next digest
 opens with the results.
 
-**Switching it on.** Timer runs (the Logic App) do nothing until the variable `JOBAGENT_ENABLED` is
-`true`; setting it to `false` stops them. Set it only after the first digest has been checked by hand
+**Switching it on.** Timer runs (the Logic App) only back up the database until the variable `JOBAGENT_ENABLED` is
+`true`; setting it to `false` stops the digest again, not the backups. Set it only after the first digest has been checked by hand
 (see "Gmail setup"): the first send emails the whole backlog.
 
 **Running by hand.** *Actions → run → Run workflow*, leave `trigger` as `manual`, then pick `mode`:
@@ -136,9 +139,9 @@ URL) and `GMAIL_REFRESH_TOKEN` (if revoked, run `scripts/gmail_auth.py` again).
 
 **Dead-man's switch (optional).** Catches what failure emails cannot: a trigger that stopped, or a
 run that never started.
-1. At healthchecks.io (free plan), create a check. Set **Period 1 day** and **Grace 2 hours**:
-   no ping for 26 h, and it emails you. With two runs a day, one dropped run stays quiet; two in
-   a row (or a broken trigger) alerts.
+1. At healthchecks.io (free plan), create a check with a **Cron** schedule: `47 6,17 * * *`,
+   time zone **Asia/Kolkata**, **Grace 1 hour**. One missed or failed run and it emails you within the
+   hour.
 2. Copy its ping URL into the secret `HEALTHCHECK_URL`.
 3. Every successful *timer* sending run (the Logic App, `trigger=timer`) pings it at the very end.
    Dry runs and manual runs do not, so a test by hand can never hide a dead trigger. A failed ping
@@ -163,7 +166,8 @@ the scheduled runs (for example, for the Phase 1 gate in TODO.md).
 1. **Azure Monitor alert on failed Logic App runs**: on the Logic App, *Alerts → Create → alert
    rule*, signal **Runs Failed**, condition greater than 0, with an action group that emails you.
    Catches a bad token or request (401/403/404/422 below) within minutes.
-2. **healthchecks.io** (the dead-man's switch above): no successful timer run for 26 h. Catches a
+2. **healthchecks.io** (the dead-man's switch above): no successful timer run within
+   an hour of its slot. Catches a
    Logic App that stopped firing at all, or runs that start but fail.
 3. **GitHub's token-expiry email**: sent before the dispatch token expires (see "Token renewal").
 
@@ -204,7 +208,82 @@ If the Get secret step fails instead, check the identity's role on the vault.
 Before then, regenerate it (or create a new one with the same settings) and add it as a **new
 version** of the same Key Vault secret. The Logic App reads the latest version, so nothing
 else changes. If it lapses, every timer call fails with 401: the Azure Monitor alert fires at once,
-and the health check after 26 h.
+and the health check an hour later.
+
+## Backups
+
+Neon's own undo reaches back 6 hours. So every evening, after the digest, the whole database is saved to a
+private Azure Blob container; if that fails, the next morning run tries again. A migration is applied only
+after a backup, and once a week the newest backup is restored into a throwaway database and every table's row
+count is compared. In the container:
+
+- `daily/`: 30 days (an Azure lifecycle rule deletes older ones). `-pre-migration` = taken before a migration.
+- `monthly/`: the first backup of each month, kept forever.
+- Each `.dump` has a `.json` beside it with the number of rows in every table.
+
+**By hand:** *Actions → backup → Run workflow*; tick *restore test* to prove it as well.
+
+**When something fails:** GitHub emails you, the next digest says so, and a second healthchecks.io check
+(**Period 1 day, Grace 14 hours**, so the morning retry comes first) emails you when no backup succeeded.
+
+### Restore a backup
+
+**Real loss, first:** set the variable `JOBAGENT_ENABLED` to `false`. After a bad migration, also revert its PR
+on `main` before step 9, because every run (dry-run too) applies migrations.
+
+1. portal.azure.com → *Storage accounts* → the backup account → *Containers* → the container → `daily`.
+2. Pick a `.dump` and download it, with the `.json` of the same name. Names are in UTC: India time minus 5:30.
+   - Drill: the newest one.
+   - Real loss: the newest one from **before** the damage (later ones already contain it). Older: `monthly`.
+   - Bad migration: the `-pre-migration.dump` taken just before it.
+3. console.neon.tech → the project → *Branches* → *New branch* from `main`. Name it `restore-drill`, or
+   `restored-<date>` for a real loss, as it becomes the live one.
+4. In that branch, create a new database named `restored`. (The branch starts as a copy of `main`, so its own
+   database is already full. The backup goes into this empty one.)
+5. *Connect* → that branch, database `restored`, **Connection pooling off** → copy the string.
+6. In a terminal, type `read -rs RESTORE_URL` and press Enter, then paste the string and press Enter. Nothing is
+   shown, and the password stays out of the history. Use the same terminal for steps 7 and 8.
+7. Restore. No output means it worked:
+   `/opt/homebrew/opt/postgresql@18/bin/pg_restore --no-owner --no-acl --exit-on-error -d "$RESTORE_URL" ~/Downloads/<file>.dump`
+   (the full path matters: a plain `pg_restore` may be an older version)
+8. Count the jobs, and compare with `"job"` in the `.json`:
+   `/opt/homebrew/opt/postgresql@18/bin/psql "$RESTORE_URL" -c 'select count(*) from job'`
+   The same number proves that the file restored, not that its data is good: after a real loss, compare the `.json`
+   with one from a few days earlier too.
+9. **Drill:** delete the branch and both downloaded files. **Real loss:** put the string in the GitHub secret
+   `DATABASE_URL` and in `.env`, run *Actions → run* as a dry-run, then set `JOBAGENT_ENABLED` back to `true`.
+   Jobs emailed after that backup may be emailed once more. Delete both downloaded files: they hold private data.
+
+If Neon itself is gone: make a new Neon project, then follow steps 4 to 9 there.
+
+### Setting up backups
+
+Once, in this order:
+1. **Azure storage account**, used only for backups: Standard, LRS, storage account key access off, soft delete
+   14 days for blobs and containers; in it, one private container.
+2. **Lifecycle rule:** delete base blobs created over 30 days ago, prefix `<container>/daily/`.
+3. **Two app registrations**, a writer and a reader, no client secret. In each: *Certificates & secrets →
+   Federated credentials → Add → Other issuer*; issuer `https://token.actions.githubusercontent.com`, audience
+   `api://AzureADTokenExchange`, and as subject the repository's prefix followed by `:ref:refs/heads/main`. Read
+   the prefix with `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`. Do not use the "GitHub Actions"
+   scenario if the prefix contains ids (`owner@123/repo@456`): it fills in the older form.
+4. **Roles on the container.** Writer: a custom role whose only data action is
+   `Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action` (it can create files, not read,
+   overwrite, delete or list them). Reader, and you, to download a backup: *Storage Blob Data Reader*. Being
+   the subscription's Owner is not enough to read files.
+5. **healthchecks.io** check for backups, and the secrets listed under "Running it".
+6. *Actions → backup → Run workflow* with *restore test* ticked.
+
+### Database nearly full
+
+The digest warns at 70% and at 85% of `STORAGE_LIMIT_MB`. At 100% Neon refuses to save anything.
+Nothing can be trimmed before late November 2027: until then, go to step 3.
+
+1. `uv run python -m jobagent.jobs.trim` counts the descriptions of jobs closed for over 12 months. It writes
+   nothing.
+2. `uv run python -m jobagent.jobs.trim --apply` empties them (the jobs stay). This cannot be undone, except from a
+   backup. The freed space is reused for new jobs, so the size shown may not go down.
+3. Not enough? Move to a larger Neon plan and set the variable `STORAGE_LIMIT_MB` to its limit.
 
 ## Tests
 

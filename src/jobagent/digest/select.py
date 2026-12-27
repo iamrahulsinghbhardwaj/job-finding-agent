@@ -209,6 +209,7 @@ class Digest:
     waiting_ids: frozenset[int] = frozenset()  # their job ids: not emailed, and not in Hot signals either
     board_ids: tuple[int, ...] = ()  # the sources a warning is about, recorded before sending
     rank_alert: bool = False  # the first warning is about AI ranking (db/rank_warning): recorded too
+    notices: tuple[str, ...] = ()  # keys of the backup and storage warnings (db/backups): recorded too
 
     @property
     def waiting_text(self) -> str | None:
@@ -293,6 +294,7 @@ def select_digest(
     replies: ReplyBlock = ReplyBlock(),
     board_ids: tuple[int, ...] = (),
     rank_alert: str | None = None,
+    notices: tuple[str, ...] = (),
 ) -> Digest | None:
     """The next digest, or None when there is nothing new to send (no job, no company, no rank_alert)."""
     emailed = emailed_job_ids(session)
@@ -308,6 +310,7 @@ def select_digest(
         replies=replies,
         board_ids=board_ids,
         rank_alert=rank_alert,
+        notices=notices,
     )
 
 
@@ -323,6 +326,7 @@ def build_digest(
     replies: ReplyBlock = ReplyBlock(),
     board_ids: tuple[int, ...] = (),
     rank_alert: str | None = None,
+    notices: tuple[str, ...] = (),
 ) -> Digest | None:
     """Pure: qualified rows -> sections, merged and ordered; None when empty. The warning `rank_alert`
     comes first and makes an email on its own."""
@@ -360,6 +364,7 @@ def build_digest(
         waiting_ids=frozenset(i for line in waiting for i in line.job_ids),
         board_ids=board_ids,
         rank_alert=rank_alert is not None,
+        notices=notices,
     )
 
 

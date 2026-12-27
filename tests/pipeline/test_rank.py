@@ -282,7 +282,12 @@ def refused(status: int, code: str | None) -> openai.APIStatusError:
 
 
 @pytest.mark.parametrize(
-    ("status", "code", "why"), [(429, "insufficient_quota", "no_credit"), (401, "invalid_api_key", "bad_key")]
+    ("status", "code", "why"),
+    [
+        (429, "credit_balance_exhausted", "no_credit"),
+        (429, "insufficient_quota", "no_credit"),
+        (401, "invalid_api_key", "bad_key"),
+    ],
 )
 async def test_empty_credit_or_a_refused_key_stops_the_calls(status: int, code: str, why: str) -> None:
     fake = FakeOpenAI(completion(result()), refused(status, code))  # a third call would find no answer

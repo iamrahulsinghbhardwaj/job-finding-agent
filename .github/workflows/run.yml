@@ -35,6 +35,9 @@ jobs:
     if: inputs.trigger != 'timer' || vars.JOBAGENT_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write  # the backup before a migration signs in to Azure (OpenID Connect)
     env:
       # The chosen mode (default dry-run; the Logic App sends mode=send). Read in the shell as $MODE,
       # never interpolated into the command line.
@@ -56,6 +59,7 @@ jobs:
       SUGGEST_TOKEN_BUDGET: ${{ vars.SUGGEST_TOKEN_BUDGET }}
       SUGGEST_ENABLED: ${{ vars.SUGGEST_ENABLED }}
       COMMANDS_ENABLED: ${{ vars.COMMANDS_ENABLED }}
+      STORAGE_LIMIT_MB: ${{ vars.STORAGE_LIMIT_MB }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -75,6 +79,16 @@ jobs:
           path: .cache/tiktoken
           key: tiktoken-o200k_base-446a9538
 
+      # Does nothing unless a migration is waiting. If the backup fails, so does this step: the
+      # migration and the run never start.
+      - name: Back up before a migration
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          BACKUP_CLIENT_ID: ${{ secrets.BACKUP_CLIENT_ID }}
+          BACKUP_ACCOUNT: ${{ secrets.BACKUP_ACCOUNT }}
+          BACKUP_CONTAINER: ${{ secrets.BACKUP_CONTAINER }}
+        run: uv run --no-dev python -m jobagent.jobs.backup pre-migration
+
       - name: Migrate the database
         run: uv run --no-dev alembic upgrade head
 
@@ -85,3 +99,23 @@ jobs:
           else
             uv run --no-dev python -m jobagent.jobs.run --dry-run
           fi
+
+  # After the run and apart from it, so a failed backup never stops the digest; also after a failed run.
+  # Timer runs only: every evening, and the next morning when the evening one failed (jobs/backup decides).
+  backup:
+    needs: run
+    if: always() && inputs.trigger == 'timer'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/backup.yml
+    with:
+      if_due: true
+    secrets:  # by name, never "inherit"
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      BACKUP_CLIENT_ID: ${{ secrets.BACKUP_CLIENT_ID }}
+      RESTORE_CLIENT_ID: ${{ secrets.RESTORE_CLIENT_ID }}
+      BACKUP_ACCOUNT: ${{ secrets.BACKUP_ACCOUNT }}
+      BACKUP_CONTAINER: ${{ secrets.BACKUP_CONTAINER }}
+      BACKUP_HEALTHCHECK_URL: ${{ secrets.BACKUP_HEALTHCHECK_URL }}
