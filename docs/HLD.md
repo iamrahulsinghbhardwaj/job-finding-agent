@@ -16,7 +16,7 @@ A twice-daily system that finds new roles and startup targets that match my prof
 - 3–5 "Take your shot" company suggestions per day that improve from my replies
 - $0 hosting (free tiers only), LLM spend of a few cents per run; a digest I can act on in 10 minutes
 
-**Non-goals for v1:** auto-applying, auto-sending email, scraping LinkedIn or Naukri, anything behind a login, a web UI (the email and a tracker sheet are the UI).
+**Non-goals for v1:** auto-applying, auto-sending email, scraping LinkedIn or Naukri, anything behind a login, a web UI (the email is the UI; the tracker web app comes later, Bricks 39 and 40).
 
 ---
 
@@ -78,6 +78,7 @@ flowchart TD
     NORM["Normalize + filter<br/><small>Dedupe, location, level</small>"] --> RANK["LLM ranker<br/><small>Score, fit, one-line reason</small>"]
     RANK --> DB[("Postgres store<br/><small>Companies, jobs, signals</small>")]
     RANK --> DIG["Digest email<br/><small>Tiered, capped</small>"]
+    DB -- "nightly, and before a migration" --> BAK[("Azure Blob backups<br/><small>30 days + monthly, tested weekly</small>")]
     DB --> SUG["Take-your-shot agent<br/><small>3–5 startups per run</small>"]
     SUG --> DIG
     RES["Research agent<br/><small>Briefs + Gmail drafts</small>"] --> DIG
@@ -159,7 +160,7 @@ class JobSource(Protocol):
 | --- | --- | --- | --- |
 | Platform adapters | Greenhouse, Lever, Ashby, Eightfold (Microsoft, Netflix; no adapter yet), Workday (no adapter yet) | Public or page-backing JSON endpoints | Low |
 | Custom adapters | Amazon (public search JSON), Google (JSON embedded in results page), Apple, Uber | Endpoint found once by network capture | Medium: undocumented, breaks every few months |
-| Email-alert sources | Microsoft (live), Meta and any site that blocks automation | Subscribe the bot address to the company's own job alerts; parse them from the bot's Gmail inbox | Low, and compliant |
+| Email-alert sources | Microsoft (parser built, not switched on), Meta and any site that blocks automation | Subscribe the bot address to the company's own job alerts; parse them from the bot's Gmail inbox | Low, and compliant |
 | YC listings | YC job pages and company job pages | Public listing pages with structured salary, experience and visa fields | Low |
 | Directory feeds | YC directory (its public Algolia index; app id and key read from the `/companies` page on every ingestion), VC portfolio pages | Company discovery only, no jobs | Low |
 
@@ -171,7 +172,7 @@ Reference endpoints:
 - Amazon: `https://www.amazon.jobs/en/search.json` (max 10,000 results per search → split by category)
 - Microsoft (Eightfold): `https://apply.careers.microsoft.com/api/pcsx/search?domain=microsoft.com&query=…&location=India` + `/api/pcsx/position_details` (the older `/api/apply/v2/jobs` returns 403)
 
-**Email-alert sources** (`adapters/email_alerts.py`, platform `email_alert`). For sites that block plain HTTP (Microsoft's careers API, Brick 8), the bot Gmail account subscribes to the company's own job alerts, and the crawl reads them with the bot's existing `gmail.readonly` scope. Nothing is ever fetched from the company's site.
+**Email-alert sources** (`adapters/email_alerts.py`, platform `email_alert`). For sites that block plain HTTP (Microsoft's careers API, Brick 8), the bot Gmail account subscribes to the company's own job alerts, and the crawl reads them with the bot's existing `gmail.readonly` scope. Nothing is ever fetched from the company's site. Built (Brick 21) but not switched on: `companies.yaml` has no `email_alert` source yet, and Microsoft's own API source is `blocked`.
 - **Which emails.** `tenant` is the sender address. A message is used only if its From address matches exactly **and** Gmail's own `Authentication-Results` header (the topmost one, written by `mx.google.com`) shows `dkim=pass` for a domain aligned with the From domain, or for one of `extra.dkim_domains` when the company signs with its email vendor's domain. Rejected messages are counted by reason, never logged with content.
 - **Which jobs.** Only links on `extra.job_hosts` count. The job id is the numeric id in the job URL's path, and the stored URL drops the query string (tracking parameters). The same job in two alerts (e.g. an India alert and an all-locations alert) is yielded once; across runs the store already knows it.
 - **Incremental.** Processed Gmail message ids are kept in the crawl ledger, saved in the same transaction as the jobs, so a run cut short re-reads the message. The search looks back 14 days; ids older than that are pruned.
@@ -396,7 +397,7 @@ Python, free tiers only, public repo. At this scale one async process per run re
 | LLM | OpenAI API (existing credits): small model for ranking with Structured Outputs, stronger model for agents | The one paid piece; a job it cannot rank waits for the next run; monthly budget cap set in OpenAI |
 | Email | Gmail API (send digest, create drafts, read replies) | Drafts land in my own inbox |
 | Secrets | GitHub Actions secrets: `OPENAI_API_KEY`, `DATABASE_URL`, `GMAIL_TOKEN`, `CV_BLOB_SAS_URL` | Nothing sensitive committed |
-| Tracker | Export of Company + Outreach to a sheet | Full startup list lives outside the email |
+| Tracker (planned, Bricks 39 and 40) | A private web app over the same Postgres database: every application, its interview rounds and their history. FastAPI + HTMX on Azure App Service (free F1), Microsoft Entra sign-in | Applying and following up need more than an email; the history lives next to the jobs, in the nightly backups |
 
 **Hosting.** Nothing runs between runs. Each run is a GitHub Actions job: checkout, install dependencies (cached), `python -m jobs.run`, exit. Actions logs are public, so logs carry counts only, never job data, CV or email content.
 
@@ -517,8 +518,9 @@ flowchart LR
     P0["<b>Phase 0 · Validate</b><br/>Week 1<br/>Claude scheduled task,<br/>10 companies, no code"] -->|"Gate: useful 5 of 7 days"| P1
     P1["<b>Phase 1 · MVP</b><br/>Weeks 2–3<br/>Tier 1 registry, 5 adapters,<br/>filter, rank, email"] -->|"Gate: 7 runs, 0 duplicates"| P2
     P2["<b>Phase 2 · Startups</b><br/>Weeks 4–5<br/>YC + VC lists, signals,<br/>suggestions, drafts"] -->|"Gate: first cold email sent"| P3
-    P3["<b>Phase 3 · Agents + hardening</b><br/>Weeks 6–8<br/>Discovery, self-heal, Google,<br/>Apple, Uber, Meta alerts"] -->|"Gate: 1 source auto-repaired"| V2
-    V2["<b>v2</b><br/>Learned weights, tracker sheet,<br/>write-up; Other only if triggered"]
+    P3["<b>Phase 3 · Agents + hardening</b><br/>Weeks 6–8<br/>Discovery, self-heal, Google,<br/>Apple, Uber, Meta alerts"] -->|"Gate: 1 source auto-repaired"| P4
+    P4["<b>Phase 4 · Tracker</b><br/>Alongside Phase 3<br/>Backups, application history,<br/>web app (Bricks 39–43)"] --> V2
+    V2["<b>v2</b><br/>Learned weights, write-up;<br/>Other only if triggered"]
 ```
 
 Detailed tasks: [TODO.md](../TODO.md).
@@ -555,4 +557,6 @@ Detailed tasks: [TODO.md](../TODO.md).
 | Reply commands (26 Dec 2026) | On by default (`COMMANDS_ENABLED=false` switches them off). Read at the start of every full sending run. A skip or snooze hides the company from Hot signals and suggestions, not its jobs. Two numbers on one line is an error, never a guess. `snooze` after a contact is 60 days, like a skip |
 | Machine Learning Engineer roles (26 Dec 2026) | Dropped at any level: I am not applying for them. Kept: AI Engineer, Applied AI, LLM, GenAI, AI agent, AI/ML Engineer, ML platform and ML infrastructure (backend work). "Platform" alone does not keep one ("Machine Learning Engineer, Growth Platform"). The rule is the shared title check, so signals and suggestions follow it |
 | Tier 1 list (26 Dec 2026) | 52 companies in companies.yaml, all T1, OpenAI and Palantir included; every board checked by hand to belong to the company. Presence flags from the engineering jobs on the board that day; `us_transfer_path` when it had 20 or more in the US. Not added: Spotify and Confluent (empty boards). No Site Reliability, Data or Research Engineer titles |
+| Tracker (25 Dec 2026) | A private web app with every application, interview round and its history in Postgres (Bricks 39 and 40, planned), not a sheet export. History cannot be deleted; the app never submits an application |
+| Backups (27 Dec 2026) | Nightly `pg_dump` to Azure Blob, one before every migration, a restore test every week. OpenID Connect, no stored password; the backup job can only add files. Daily copies 30 days, monthly ones forever. Trimming old descriptions only by hand |
 | Digest size (26 Dec 2026) | At most 40 job lines an email, High first, then score; at least 10 for startup jobs; the rest wait, unmarked, for the next emails |

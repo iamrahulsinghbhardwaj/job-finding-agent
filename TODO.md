@@ -252,7 +252,6 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
   anyone with an ML CV uses the agent; likely needs a discipline check in code, not more wording.
 - [ ] 4-week Other check (starts once the Tier 1 list and Tier 1 Startups are live): count High India roles per week from Tier 1 + Tier 1 Startups. If the 4-week average is < 5/week, add the Other tier: 15–20 hand-picked India tech centres in `companies.yaml` (tier `OTHER`) via job-alert emails (Brick 21 parser; Workday adapter only if several have no alerts), and an "Other — India" digest section (High only, at most 5, compact rows below Tier 1, twice a day). Otherwise, no Other tier
 - [ ] Learned preference weights from replies
-- [ ] Tracker sheet export (Company + Outreach)
 - [ ] VC portfolio ingestion: a16z, Sequoia, Benchmark, Founders Fund, Accel, Lightspeed
   - With it (the first source of unreviewed companies): the digest's Unreviewed companies section and the
     `confirm N tier` reply command

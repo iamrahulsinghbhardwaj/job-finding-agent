@@ -34,7 +34,10 @@ RATE_LIMIT = "rate_limit"
 UNREACHABLE = "unreachable"
 UNUSABLE = "llm_error"  # refused, empty, or any other error
 HOPELESS = frozenset({NO_CREDIT, BAD_KEY})  # every further call would fail the same way
-_CREDIT_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached", "billing_not_active"})
+# "credit_balance_exhausted": the one OpenAI really returned, on 27 Dec 2026
+_CREDIT_CODES = frozenset(
+    {"credit_balance_exhausted", "insufficient_quota", "billing_hard_limit_reached", "billing_not_active"}
+)
 
 
 class LlmError(Exception):
