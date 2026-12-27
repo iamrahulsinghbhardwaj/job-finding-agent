@@ -46,6 +46,16 @@ class Settings(BaseSettings):
     # Dead-man's switch (optional): pinged at the end of every successful sending run
     healthcheck_url: SecretStr | None = None
 
+    # Backups (jobs/backup, jobs/restore_test): sign-in by OpenID Connect, so there is no password here;
+    # secret all the same, because the logs are public
+    azure_tenant_id: SecretStr | None = None
+    backup_client_id: SecretStr | None = None  # may only add files
+    restore_client_id: SecretStr | None = None  # may only read them
+    backup_account: SecretStr | None = None
+    backup_container: SecretStr | None = None
+    backup_healthcheck_url: SecretStr | None = None
+    storage_limit_mb: int | None = None  # the database plan's limit; default in db/backups.py
+
     @field_validator("*", mode="before")
     @classmethod
     def _empty_is_unset(cls, value: Any) -> Any:

@@ -18,7 +18,7 @@ from datetime import timedelta
 
 from sqlalchemy.orm import Session
 
-from jobagent.db import board_health, commands, digest_items, rank_warning, repo
+from jobagent.db import backups, board_health, commands, digest_items, rank_warning, repo
 from jobagent.digest.gmail import Mailer, MailError, build_message, new_message_id, subject_token
 from jobagent.digest.render import render_digest, render_text
 from jobagent.digest.select import Digest
@@ -98,6 +98,7 @@ def deliver(session: Session, digest: Digest, *, run_id: int, to: str, mailer: M
     board_health.mark_said(session, digest.board_ids, run_id)
     if digest.rank_alert:
         rank_warning.mark_said(session, run_id, digest.today)
+    backups.mark_said(session, digest.notices, run_id)
     session.commit()  # the record exists before anything leaves
     try:
         gmail_id = mailer.send(message.as_bytes())

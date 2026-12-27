@@ -209,7 +209,8 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
   trip per statement in the YC directory step and when storing sources. Now batched; time per step in the run summary;
   a digest warning past 16 minutes. Done when an evening and a morning run finish in under 12 minutes.
   Left: the YC duplicate merge refills about 110 board jobs one at a time every run (about 20 s)
-- [ ] healthchecks.io: HEALTHCHECK_URL is empty in timer runs, so no pings are sent (before Brick 43)
+- [ ] healthchecks.io: HEALTHCHECK_URL is empty in timer runs, so no pings are sent (Rahul sets it with Brick 43:
+  cron `47 6,17 * * *`, Asia/Kolkata, 1 hour grace)
 - [ ] Brick 33 (step 5): Google adapter (embedded JSON; split queries under the 1,000-result cap) · Gate: plan
 - [ ] Brick 34 (step 11): Meta via job-alert emails (the `email_alert` source from Brick 21; Meta parser only) · Gate: none
 - [ ] Brick 35 (step 12): Uber and Apple adapters (job-alert emails considered first) · Gate: plan
@@ -222,10 +223,14 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
 
 ## Phase 4 · Tracker
 
-- [ ] Brick 43 (step 3): backups and storage warning: nightly `pg_dump` to Blob, backup before migrations, weekly
+- [x] Brick 43 (step 3): backups and storage warning: nightly `pg_dump` to Blob, backup before migrations, weekly
   restore test, size warnings · Gate: plan
+  - Still to do (Rahul): first backup with the restore test ticked, then the README restore drill; after the first
+    evening timer run, check that its `backup` job ran too
+  - Trim (`jobs/trim.py`, by hand): nothing qualifies before late November 2027
 - [ ] Brick 39 (step 4): applications and rounds in the database; delete-proof history; job reply commands
   (`applied J482` …); CSV import · Gate: plan
+  - Teach `jobs/trim.py` to keep jobs with a decision or application (it refuses to run once the tables exist)
 - [ ] Brick 40 (step 6): tracker UI, first version (FastAPI + HTMX on App Service F1, Entra sign-in; design
   `docs/design/tracker-sample.html`) · Gate: plan
 - [ ] Brick 41 (step 10): follow-ups, Monday weekly summary, Outreach and Results screens · Gate: none

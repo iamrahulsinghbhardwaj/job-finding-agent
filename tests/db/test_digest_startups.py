@@ -14,7 +14,7 @@ from jobagent.core.settings import Settings
 from jobagent.core.timing import StepTimer
 from jobagent.db import digest_items, outreach, repo, run_times, signals
 from jobagent.db import suggest as store
-from jobagent.db.models import Company, DigestItem, Job, Run, Signal, Source
+from jobagent.db.models import Company, DigestItem, IngestRun, Job, Run, Signal, Source
 from jobagent.db.suggest import CachedFit
 from jobagent.digest.startups import StartupLines, startup_lines
 from jobagent.jobs import run as run_module
@@ -728,6 +728,8 @@ def test_a_footer_bug_costs_only_the_footer(
     session: Session, settings: Settings, frozen: datetime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     grow(session, startup(session, "acme"), frozen - HOUR)
+    backup = IngestRun(name="backup", status="ok", counts={"kind": "nightly"}, started_at=frozen - HOUR)
+    session.add(backup)  # without one, the email rightly has a warning
 
     def broken(*_: object) -> str:
         raise ValueError("private")

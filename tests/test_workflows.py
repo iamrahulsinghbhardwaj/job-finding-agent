@@ -18,8 +18,12 @@ NOT_SECRET = {
     "SUGGEST_TOKEN_BUDGET",
     "SUGGEST_ENABLED",
     "COMMANDS_ENABLED",
+    "STORAGE_LIMIT_MB",
 }  # repo variables, not secrets
 TIMER_ONLY = {"HEALTHCHECK_URL"}  # passed only on Logic App (trigger=timer) runs
+BACKUP_STEP = {"AZURE_TENANT_ID", "BACKUP_CLIENT_ID", "BACKUP_ACCOUNT", "BACKUP_CONTAINER"}
+BACKUP_FILE_ONLY = {"RESTORE_CLIENT_ID", "BACKUP_HEALTHCHECK_URL"}  # backup.yml; never the run job
+SIGN_IN_JOBS = {"run", "backup", "restore"}  # the only jobs that may ask GitHub for a sign-in token
 
 
 def load(name: str) -> dict[Any, Any]:
@@ -31,14 +35,18 @@ def triggers(workflow: dict[Any, Any]) -> dict[str, Any]:
 
 
 def steps(workflow: dict[Any, Any]) -> list[dict[str, Any]]:
-    return [step for job in workflow["jobs"].values() for step in job["steps"]]
+    return [step for job in workflow["jobs"].values() for step in job.get("steps", [])]
 
 
 ALL = sorted(p.name for p in WORKFLOWS.glob("*.yml"))
 
 
-def test_the_two_workflows_exist() -> None:
-    assert ALL == ["ci.yml", "run.yml"]  # no keepalive: with no scheduled workflow, nothing can be paused
+def test_the_three_workflows_exist() -> None:
+    assert ALL == [
+        "backup.yml",
+        "ci.yml",
+        "run.yml",
+    ]  # no keepalive: with no scheduled workflow, nothing can be paused
 
 
 # --- run.yml -----------------------------------------------------------------------------------
@@ -94,7 +102,7 @@ def test_run_migrates_before_running() -> None:
 
 def test_every_setting_is_wired_into_the_run() -> None:
     env = load("run.yml")["jobs"]["run"]["env"]
-    names = {name.upper() for name in Settings.model_fields}
+    names = {name.upper() for name in Settings.model_fields} - BACKUP_STEP - BACKUP_FILE_ONLY
     assert names <= set(env), f"not passed to the run: {sorted(names - set(env))}"
     for name in names - TIMER_ONLY:
         source = "vars" if name in NOT_SECRET else "secrets"
@@ -147,11 +155,116 @@ def test_actions_are_pinned_to_full_commit_shas(name: str) -> None:
             assert re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]), step["uses"]
 
 
+def wrong_permissions(workflow: dict[Any, Any]) -> list[str]:
+    """The jobs (or "workflow") that may do more than they should."""
+    wrong = [] if workflow["permissions"] == {"contents": "read"} else ["workflow"]
+    for job_name, job in workflow["jobs"].items():
+        allowed = {"contents": "read"} | ({"id-token": "write"} if job_name in SIGN_IN_JOBS else {})
+        if job.get("permissions", {"contents": "read"}) != allowed:
+            wrong.append(job_name)
+    return wrong
+
+
 @pytest.mark.parametrize("name", ALL)
 def test_permissions_are_explicit_and_minimal(name: str) -> None:
-    permissions = load(name)["permissions"]
-    assert set(permissions.values()) <= {"read", "write"}
-    assert permissions == {"contents": "read"}
+    assert wrong_permissions(load(name)) == []
+
+
+def test_only_the_three_named_jobs_may_sign_in() -> None:
+    found = {
+        (name, job_name)
+        for name in ALL
+        for job_name, job in load(name)["jobs"].items()
+        if "id-token" in job.get("permissions", {})
+    }
+    assert found == {
+        ("run.yml", "run"),
+        ("run.yml", "backup"),
+        ("backup.yml", "backup"),
+        ("backup.yml", "restore"),
+    }
+
+
+@pytest.mark.parametrize(
+    "job",
+    [
+        {"permissions": {"contents": "read", "id-token": "write"}},
+        {"permissions": {"contents": "write"}},
+        {"permissions": "write-all"},
+    ],
+)
+def test_any_other_job_with_more_rights_is_refused(job: dict[str, Any]) -> None:
+    ci = load("ci.yml")
+    ci["jobs"]["check"] |= job
+    assert wrong_permissions(ci) == ["check"]
+    other = {"permissions": {"contents": "read"}, "jobs": {"deploy": job}}
+    assert wrong_permissions(other) == ["deploy"]
+    assert wrong_permissions({"permissions": {"contents": "read", "id-token": "write"}, "jobs": {}}) == [
+        "workflow"
+    ]
+
+
+# --- backups -------------------------------------------------------------------------------------
+
+
+def test_a_backup_comes_before_a_migration_and_can_stop_it() -> None:
+    all_steps = steps(load("run.yml"))
+    commands = [s.get("run", "") for s in all_steps]
+    backup = next(i for i, c in enumerate(commands) if "jobagent.jobs.backup pre-migration" in c)
+    assert backup < next(i for i, c in enumerate(commands) if "alembic upgrade head" in c)
+    assert "continue-on-error" not in (WORKFLOWS / "run.yml").read_text()
+    assert set(all_steps[backup]["env"]) == BACKUP_STEP
+
+
+def test_the_nightly_backup_is_a_job_of_its_own_after_the_run() -> None:
+    job = load("run.yml")["jobs"]["backup"]
+    assert job["needs"] == "run"  # so a failed backup cannot stop the digest
+    assert job["if"] == "always() && inputs.trigger == 'timer'"  # also after a failed run
+    assert job["uses"] == "./.github/workflows/backup.yml"
+    assert job["with"] == {"if_due": True}
+    declared = triggers(load("backup.yml"))["workflow_call"]["secrets"]
+    assert set(job["secrets"]) == set(declared)  # by name, never "inherit"
+
+
+def test_a_failed_or_skipped_run_cannot_skip_the_backup_silently() -> None:
+    jobs = load("backup.yml")["jobs"]
+    assert jobs["backup"]["if"] == "${{ !cancelled() }}"  # no status function would mean success()
+    assert jobs["restore"]["if"] == (
+        "${{ !cancelled() && needs.backup.outputs.made == 'true' "
+        "&& (inputs.restore_test || needs.backup.outputs.restore_due == 'true') }}"
+    )
+
+
+def test_backup_has_no_schedule_and_no_concurrency_group() -> None:
+    workflow = load("backup.yml")
+    assert set(triggers(workflow)) == {"workflow_dispatch", "workflow_call"}
+    assert "concurrency" not in workflow  # run.yml's group would lock against its caller
+
+
+def test_each_identity_reaches_only_its_own_job() -> None:
+    jobs = load("backup.yml")["jobs"]
+    assert "RESTORE_CLIENT_ID" not in jobs["backup"]["env"]
+    assert "BACKUP_CLIENT_ID" not in jobs["restore"]["env"]
+    assert not (BACKUP_FILE_ONLY & set(load("run.yml")["jobs"]["run"]["env"]))
+
+
+def test_docker_only_in_ci_and_the_restore_test() -> None:
+    services = {
+        (n, j) for n in ALL for j, job in load(n)["jobs"].items() if "services" in job or "container" in job
+    }
+    assert services == {("ci.yml", "check"), ("backup.yml", "restore")}
+    assert not any("docker" in s.get("run", "") for n in ALL for s in steps(load(n)))
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_every_job_has_a_time_limit(name: str) -> None:
+    for job_name, job in load(name)["jobs"].items():
+        assert "uses" in job or job["timeout-minutes"] <= 20, job_name
+
+
+@pytest.mark.parametrize("name", ALL)
+def test_nothing_is_uploaded_as_an_artifact(name: str) -> None:
+    assert not any("artifact" in s.get("uses", "") for s in steps(load(name)))
 
 
 @pytest.mark.parametrize("name", ALL)
@@ -159,7 +272,9 @@ def test_secrets_and_inputs_never_reach_a_shell_line(name: str) -> None:
     for step in steps(load(name)):
         script = step.get("run", "")
         assert "${{" not in script, f"expression inside a run script: {script!r}"  # env vars only
-        assert not re.search(r"echo .*\$(DATABASE_URL|OPENAI|GMAIL|CV_BLOB|DIGEST_TO|HEALTHCHECK)", script)
+        assert not re.search(
+            r"echo .*\$(DATABASE_URL|OPENAI|GMAIL|CV_BLOB|DIGEST_TO|HEALTHCHECK|AZURE|BACKUP|RESTORE)", script
+        )
 
 
 @pytest.mark.parametrize("name", ALL)

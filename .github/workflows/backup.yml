@@ -1,0 +1,127 @@
+# Database backups (README "Backups"). Called by run.yml after timer runs, or by hand: Actions -> backup.
+# No `schedule:`: the Logic App's timer runs are the only automatic trigger.
+# Azure trusts this repository's main branch only, so a run on any other branch cannot sign in.
+# Logs are public: sizes and counts only. A dump is never uploaded as an artifact.
+# No concurrency group: run.yml's group would lock against its own caller. A backup during a run is safe (it
+# reads one snapshot).
+name: backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      restore_test:
+        description: "Also restore the newest backup into a throwaway database and compare the row counts."
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      if_due:
+        description: "Back up only when one is due: evenings, or the morning after a failed one."
+        type: boolean
+        default: false
+    secrets:
+      DATABASE_URL:
+        required: true
+      AZURE_TENANT_ID:
+        required: false  # a missing one is a failed backup with its name in the log
+      BACKUP_CLIENT_ID:
+        required: false
+      RESTORE_CLIENT_ID:
+        required: false
+      BACKUP_ACCOUNT:
+        required: false
+      BACKUP_CONTAINER:
+        required: false
+      BACKUP_HEALTHCHECK_URL:
+        required: false
+
+permissions:
+  contents: read
+
+# `!cancelled()` on both jobs: without a status function GitHub adds success(), and a failed or skipped
+# `run` job in the calling workflow could then skip them silently.
+jobs:
+  backup:
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest  # has the Postgres 18 tools; pg_dump refuses a server newer than itself
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      made: ${{ steps.backup.outputs.made }}
+      restore_due: ${{ steps.backup.outputs.restore_due }}
+    env:
+      IF_DUE: ${{ inputs.if_due }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      BACKUP_CLIENT_ID: ${{ secrets.BACKUP_CLIENT_ID }}
+      BACKUP_ACCOUNT: ${{ secrets.BACKUP_ACCOUNT }}
+      BACKUP_CONTAINER: ${{ secrets.BACKUP_CONTAINER }}
+      BACKUP_HEALTHCHECK_URL: ${{ secrets.BACKUP_HEALTHCHECK_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked --no-dev
+
+      - name: Back up
+        id: backup
+        run: |
+          if [ "$IF_DUE" = "true" ]; then
+            uv run --no-dev python -m jobagent.jobs.backup nightly --if-due
+          else
+            uv run --no-dev python -m jobagent.jobs.backup nightly
+          fi
+
+  restore:
+    needs: backup
+    if: >-
+      ${{ !cancelled() && needs.backup.outputs.made == 'true'
+      && (inputs.restore_test || needs.backup.outputs.restore_due == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: restore_test
+          POSTGRES_HOST_AUTH_METHOD: trust  # a throwaway container reachable only by this job: no password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d restore_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}  # only to record the result
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      RESTORE_CLIENT_ID: ${{ secrets.RESTORE_CLIENT_ID }}
+      BACKUP_ACCOUNT: ${{ secrets.BACKUP_ACCOUNT }}
+      BACKUP_CONTAINER: ${{ secrets.BACKUP_CONTAINER }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d  # v10.4.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install
+        run: uv sync --locked --no-dev
+
+      - name: Restore the newest backup and compare
+        run: uv run --no-dev python -m jobagent.jobs.restore_test

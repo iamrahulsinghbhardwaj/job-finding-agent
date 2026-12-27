@@ -296,6 +296,8 @@ Each job line: score badge · job code · company · title · location · requir
 
 **AI ranking failed** (`db/rank_warning.py`): a job the AI could not rank (errors, empty credit, or the run's token budget used up) is never emailed with a rough score. It keeps the rule score as a marker (`ranking.model = "rule"`), and every run tries it again from the database, even when its board is not read that day or the CV has changed since. When the CV or profile step fails, the run's new jobs are kept the same way. `--company` runs do not retry them. Its news waits too (Hot signals). An identical posting of a ranked job still counts as that job. The email says why and how many jobs are waiting, as its first warning, at most once a day; it is sent even with nothing else to show, also when the CV or profile step failed and nothing could be ranked. A failed send says it again. Empty credit or a refused key stops the AI calls for the rest of the ranking step.
 
+**Backups and storage** (`db/backups.py`): at most one backup line a day, in this order: the latest backup failed (or never finished), there is none yet, the newest nightly one is over 48 h old, the last restore test failed, no good restore test for 9 days. Each says where to tap. A failed nightly backup is cleared only by a good nightly one, a failed pre-migration one by any good backup. Storage: one line at 70% of `STORAGE_LIMIT_MB` and one at 85%, each once a month at most. A failed send says them again. They deliberately make no email of their own: GitHub's failure email and the backup health check reach me without one, also when a job dies before it can write its row (then the digest speaks only after 48 h, or 9 days for the restore test). Said ones are `ingest_run` rows named `notice`.
+
 **Broken boards** (`db/board_health.py`): one warning line names every companies.yaml board that failed two full sending runs in a row, and since when. Failed: any error (gone, 403, timeout, not stored), or a Greenhouse, Lever or Ashby board that lists nothing although we have stored jobs from it. Each outage is said in one email; a failed send says it again, and a board that recovers and breaks again is a new outage. The state is in `source.crawl_state["health"]`. Dry runs and `--company` runs do not count.
 
 **Startup companies (Brick 29)** (`digest/startups.py`):
@@ -355,7 +357,7 @@ The tables live in one Postgres database; the company row is the hub everything 
 | Digest item | id, run_id, number, kind (job / company), ref_id | Maps a number in a digest back to its company (jobs use their own code); unique per (run_id, number). Also says which companies were shown, and when |
 | Run | id, started_at, finished_at, per_source_counts (JSON), emailed_job_ids, cost_usd | Idempotency + observability |
 | Board check | id, company_id (unique), outcome (found / not_found / mismatch / blocked / failed / not_started / stale), platform, tenant, checked_at, retry_after, attempts, error | Last board-detection outcome per startup; drives the daily cap and retries |
-| Ingest run | id, name (e.g. `yc`), started_at, finished_at, status (running / ok / failed / blocked / unblocked), counts (JSON), error | Company-directory ingestions: daily cadence and the stop rule. Counts and error type only |
+| Ingest run | id, name (e.g. `yc`, `backup`, `restore_test`), started_at, finished_at, status (running / ok / failed / blocked / unblocked), counts (JSON), error | Company-directory ingestions: daily cadence and the stop rule. Counts and error type only |
 
 `company.is_hiring` is refreshed only for companies the YC run returns; it can stay True after a company stops hiring. Use it only for ordering (board checks, YC job pages, and new-batch companies in Hot signals), never for ranking jobs. The suggester also uses it to keep teams under 3 people. Actual openings come from crawled boards.
 
@@ -383,12 +385,13 @@ Python, free tiers only, public repo. At this scale one async process per run re
 
 | Concern | Choice | Why |
 | --- | --- | --- |
-| Scheduler | Azure Logic App (Consumption) timer, 06:47 and 17:47 IST, calling GitHub's `workflow_dispatch` API; the only automatic trigger (`run.yml` has no cron) | Trigger is decoupled from execution: GitHub Actions still runs the job, but GitHub's cron is best-effort (in practice runs started up to 10.5 h late, and three slots in a row were dropped). The Logic App fires on time and reads a repo-scoped GitHub token from Key Vault with its managed identity. No cron backup: its runs would ping the health check and hide a dead Logic App. Failures are caught by an Azure Monitor alert on failed Logic App runs, a 26 h dead-man's switch (healthchecks.io), and GitHub's token-expiry email |
+| Scheduler | Azure Logic App (Consumption) timer, 06:47 and 17:47 IST, calling GitHub's `workflow_dispatch` API; the only automatic trigger (`run.yml` has no cron) | Trigger is decoupled from execution: GitHub Actions still runs the job, but GitHub's cron is best-effort (in practice runs started up to 10.5 h late, and three slots in a row were dropped). The Logic App fires on time and reads a repo-scoped GitHub token from Key Vault with its managed identity. No cron backup: its runs would ping the health check and hide a dead Logic App. Failures are caught by an Azure Monitor alert on failed Logic App runs, a dead-man's switch that knows both slots (healthchecks.io, one hour's grace), and GitHub's token-expiry email |
 | Fan-out | `asyncio` tasks, one per source, per-domain semaphores, retry with backoff | Enough for ~2,000 requests per run in one job |
 | HTTP | `httpx` (async) | Timeouts, HTTP/2, easy to record for tests |
 | Browser | Playwright for Python, only for discovery and JS-only sites | Installed only in the discovery workflow |
 | Models | Pydantic | One validated schema for jobs, configs, LLM output |
 | Store | Neon Postgres, Free plan, via SQLAlchemy + Alembic | Permanent free plan (1 GB storage, 100 CU-hours/month per project); two ~10-minute runs a day use a few CU-hours; scales to zero between runs |
+| Backups | Nightly `pg_dump` to a private Azure Blob container of its own storage account (Standard LRS, key access off, soft delete 14 days); `daily/` 30 days, `monthly/` forever | Neon's undo reaches back 6 hours; a second provider survives a lost Neon account. Cents a month at 3.5 MB a dump |
 | CV | PDF in a private Azure Blob container, read with a read-only SAS URL | Update the CV by re-uploading the same blob; the next run picks it up |
 | LLM | OpenAI API (existing credits): small model for ranking with Structured Outputs, stronger model for agents | The one paid piece; a job it cannot rank waits for the next run; monthly budget cap set in OpenAI |
 | Email | Gmail API (send digest, create drafts, read replies) | Drafts land in my own inbox |
@@ -398,6 +401,15 @@ Python, free tiers only, public repo. At this scale one async process per run re
 **Hosting.** Nothing runs between runs. Each run is a GitHub Actions job: checkout, install dependencies (cached), `python -m jobs.run`, exit. Actions logs are public, so logs carry counts only, never job data, CV or email content.
 
 **CV loading.** At the start of each run: download the CV with the SAS URL, extract text (`pypdf`), hash it. Only when the hash changes, rebuild the ranking profile (skills, years, projects) with one LLM call and store it, versioned, so rankings record which profile version they used. The SAS is scoped to that one blob, read-only, with an expiry; a run-failure alert fires before it lapses.
+
+**Backups (Brick 43)** (`jobs/backup.py`, `jobs/restore_test.py`, `pipeline/backup.py`, `core/azure_blob.py`, `.github/workflows/backup.yml`).
+
+- **When:** a job of its own after timer runs, also after a failed run: every evening, and in the morning when the last good nightly backup is over 24 h old. By hand at any time. Not stopped by `JOBAGENT_ENABLED=false`.
+- **Before a migration:** a step before `alembic upgrade head` backs up when something is pending; if it fails, the migration and the run do not start.
+- **What:** one read-only snapshot gives both the dump and the row count of every table, over Neon's direct (unpooled) host. Under 1 MB is a failure. The counts are uploaded first, then the dump; done only when Azure returns 201 and the same MD5.
+- **Access:** GitHub's OpenID Connect, no stored password. The writer may only add files (custom role); the reader, used by the restore test alone, may only read. Both trust this repository's `main` branch, so the split limits mistakes and a leaked token, not someone who can change `main`. `id-token: write` only on the jobs run, backup and restore.
+- **Proof:** weekly, the newest dump is restored into a throwaway Postgres 18 on the runner (address fixed in code) and every count compared.
+- **Tools:** the runner's own Postgres 18 client. Docker only as the restore test's service container.
 
 **Why Neon over Azure or AWS Postgres.** Azure Database for PostgreSQL (B1MS, 32 GB) and AWS RDS are free only for 12 months for new accounts, then bill for an always-on server. Neon's Free plan does not expire and suspends when idle, which suits a job that runs 20 minutes a day. Moving later is a connection-string change, since it is plain Postgres.
 
@@ -429,8 +441,10 @@ The main failure mode is silent: a source quietly returns zero jobs because the 
 | Duplicate email on retry | Run table stores emailed job IDs | Skip anything already sent |
 | LLM cost spike | Cost per run logged | Hard budget per run; over budget → the rest wait for the next run, with a digest warning (§8) |
 | Bad LLM output | JSON schema validation | Retry once, else the job waits for the next run, with a digest warning (§8) |
+| Data lost (bug, migration, Neon account) | Backup failed, or over 48 h old; weekly restore test failed or overdue: digest warning, GitHub's failure email, own health check | Restore by the README steps |
+| Database full | Size in every run summary; digest warning at 70% and 85% | `jobs/trim.py` by hand, or a larger plan |
 | Whole run fails | No Run row by 09:00 / 19:00 IST | Alert email |
-| Trigger misfire (Logic App fails or stops firing) | Azure Monitor alert on failed Logic App runs (minutes); health check: no successful timer run for 26 h; GitHub's token-expiry email | Fix the token or the Logic App; a missed slot loses nothing, as the next run emails everything new since the last |
+| Trigger misfire (Logic App fails or stops firing) | Azure Monitor alert on failed Logic App runs (minutes); health check: no successful timer run within an hour of a slot; GitHub's token-expiry email | Fix the token or the Logic App; a missed slot loses nothing, as the next run emails everything new since the last |
 
 **Metrics per run:** jobs fetched, new, filtered, ranked, emailed per source; agent invocations and outcomes; cost in USD.
 
@@ -444,7 +458,7 @@ The permanent rules for building this project live in `CLAUDE.md`; this section 
 - Read only public job data; no logins, no CAPTCHAs, no proxies to evade blocks; a 403 or block stops the source
 - Respect robots.txt and per-domain delays; a site that blocks automation moves to email alerts
 - No LinkedIn, Naukri or Work at a Startup scraping
-- HTTP: `PoliteClient` (`core/http.py`) for crawling public sites and plain downloads (the CV via its SAS URL, the tiktoken table); the SDKs for my own accounts' APIs (OpenAI, Gmail)
+- HTTP: `PoliteClient` (`core/http.py`) for crawling public sites and plain downloads (the CV via its SAS URL, the tiktoken table); the SDKs for my own accounts' APIs (OpenAI, Gmail); plain `httpx` for my own Azure Blob backups and the health-check pings
 
 **YC directory (Algolia index) limits**, enforced in `ingest/yc_directory.py`
 - At most once a day (`directories.yc.cadence_hours`, recorded in `ingest_run`)
@@ -491,6 +505,8 @@ The permanent rules for building this project live in `CLAUDE.md`; this section 
 
 **Data**
 - No private data is ever committed: CV, profile, tokens, keys, my rankings or labels. Public job postings used as test fixtures are fine
+- Backups hold everything, private data included: only in the private container, never a GitHub artifact, never in a log
+- Trimming (`jobs/trim.py`) runs by hand only, counts first, and empties only the description of jobs closed for over 12 months without an evaluation label; it refuses to run once Brick 39's `application` or `job_decision` table exists, until it is taught to keep those jobs
 
 ---
 
