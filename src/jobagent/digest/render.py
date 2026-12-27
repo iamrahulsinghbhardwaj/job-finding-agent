@@ -71,7 +71,9 @@ def place_text(line: DigestLine) -> str:
 
 def render_text(digest: Digest) -> str:
     """The plain-text part of the email: the same lines, no reasons for compact rows."""
-    out = [digest.subject, f"Job digest, {digest.today:%a %d %b %Y}", ""]
+    out = [digest.subject, f"Job digest, {digest.today:%a %d %b %Y}"]
+    out += [digest.waiting_text] if digest.waiting_text else []
+    out.append("")
     out += _replies_text(digest.replies)
     out += [f"Warning: {warning}" for warning in digest.warnings]
     if digest.warnings:

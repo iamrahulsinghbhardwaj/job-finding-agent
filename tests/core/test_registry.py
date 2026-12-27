@@ -1,7 +1,9 @@
+from collections import Counter
 from pathlib import Path
 
 import pytest
 
+from jobagent.adapters import ADAPTERS
 from jobagent.core.models import BoardDetectConfig, Platform, SourceStatus, Tier, YcDirectoryConfig
 from jobagent.core.registry import (
     RegistryError,
@@ -83,11 +85,10 @@ def test_missing_file_fails(tmp_path: Path) -> None:
 
 def test_committed_registry_is_valid() -> None:
     companies = {c.slug: c for c in load_registry(REPO_ROOT / "companies.yaml")}
-    assert set(companies) == {"microsoft", "amazon", "stripe", "palantir", "openai"}
-    assert all(companies[s].tier is Tier.T1 for s in ("microsoft", "amazon", "stripe"))
-    assert companies["palantir"].tier is Tier.OTHER  # test entry for the Lever adapter
+    assert len(companies) == 52
+    assert {"microsoft", "amazon", "stripe", "palantir", "openai", "databricks", "razorpay"} <= set(companies)
+    assert all(c.tier is Tier.T1 for c in companies.values())  # Rahul's list, 26 Dec 2026
     assert companies["palantir"].sources[0].platform is Platform.LEVER
-    assert companies["openai"].tier is Tier.OTHER  # test entry for the Ashby adapter
     assert companies["openai"].sources[0].platform is Platform.ASHBY
     microsoft = companies["microsoft"].sources[0]
     assert microsoft.platform is Platform.EIGHTFOLD
@@ -103,6 +104,15 @@ def test_committed_registry_is_valid() -> None:
     assert companies["stripe"].sources[0].timeout_seconds is None  # the crawl default
     assert companies["stripe"].india_presence is False
     assert companies["stripe"].europe_presence is True
+
+
+def test_every_committed_board_can_be_read_and_is_listed_once() -> None:
+    companies = load_registry(REPO_ROOT / "companies.yaml")
+    sources = [s for c in companies for s in c.sources]
+    assert all(s.platform in ADAPTERS for s in sources if s.status is not SourceStatus.BLOCKED)
+    boards = Counter((s.platform, s.tenant.casefold()) for s in sources)
+    assert [board for board, n in boards.items() if n > 1] == []
+    assert [c.slug for c in companies if not c.sources] == []
 
 
 # --- per-tier search scope --------------------------------------------------------

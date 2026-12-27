@@ -13,6 +13,9 @@
 <tr><td style="padding:12px 20px 20px;font:14px/1.4 -apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#18181b;">
 <div style="font-size:20px;font-weight:700;padding-top:8px;">{{ digest.subject }}</div>
 <div style="font-size:13px;color:#71717a;">Job digest &middot; {{ digest.today.strftime("%a %d %b %Y") }}</div>
+{% if digest.waiting_text %}
+<div style="font-size:13px;color:#52525b;padding-top:4px;">{{ digest.waiting_text }}</div>
+{% endif %}
 {% if digest.replies.lines %}
 <div style="font-size:16px;font-weight:700;border-bottom:2px solid #e4e4e7;padding:16px 0 6px;">{{ digest.replies.title }}</div>
 {% for line in digest.replies.lines %}

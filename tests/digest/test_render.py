@@ -149,15 +149,24 @@ def test_plain_text_part_mirrors_the_lines() -> None:
 
 
 def test_a_big_backlog_digest_stays_under_gmails_clip_limit() -> None:
-    # Gmail clips HTML over ~102 KB. 171 lines like the first real backlog: 70 full, 101 compact.
+    # Gmail clips HTML over ~102 KB. 171 lines like the first real backlog: the best 40, the rest wait.
     title = "Software Development Engineer II, Team"
     rows = [row(i, 80 + i % 15, title=f"{title} {i} Platform") for i in range(60)]
     rows += [row(100 + i, 64 - i % 14, title=f"{title} {i}") for i in range(101)]
     rows += [row(300 + i, 70, country="IE", city="Dublin") for i in range(10)]
     digest = build_digest(rows, TODAY)
     assert digest is not None
-    assert digest.count == 171
-    assert len(render_digest(digest).encode()) < 100 * 1024
+    assert (digest.count, digest.waiting) == (40, 131)
+    assert len(render_digest(digest).encode()) < 60 * 1024
+
+
+def test_the_waiting_line_is_in_both_parts_and_only_when_jobs_wait() -> None:
+    digest = build_digest([row(i, 80) for i in range(43)], TODAY)
+    assert digest is not None
+    text = "3 more jobs are waiting for the next emails"
+    assert render_digest(digest).count(text) == 1
+    assert render_text(digest).splitlines()[2] == text
+    assert "waiting" not in render_digest(fixed_digest()) + render_text(fixed_digest())
 
 
 def test_title_only_rows_say_so_in_html_and_text() -> None:

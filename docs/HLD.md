@@ -157,7 +157,7 @@ class JobSource(Protocol):
 
 | Source kind | Covers | How it fetches | Risk |
 | --- | --- | --- | --- |
-| Platform adapters | Greenhouse, Lever, Ashby, Eightfold (Microsoft, Netflix), Workday | Public or page-backing JSON endpoints | Low |
+| Platform adapters | Greenhouse, Lever, Ashby, Eightfold (Microsoft, Netflix; no adapter yet), Workday (no adapter yet) | Public or page-backing JSON endpoints | Low |
 | Custom adapters | Amazon (public search JSON), Google (JSON embedded in results page), Apple, Uber | Endpoint found once by network capture | Medium: undocumented, breaks every few months |
 | Email-alert sources | Microsoft (live), Meta and any site that blocks automation | Subscribe the bot address to the company's own job alerts; parse them from the bot's Gmail inbox | Low, and compliant |
 | YC listings | YC job pages and company job pages | Public listing pages with structured salary, experience and visa fields | Low |
@@ -265,7 +265,7 @@ Cheap deterministic steps run first, so the LLM only sees the 5–10% of jobs th
 3. **Rule filter** per tier: location, title keywords, excluded words (Staff, Principal, Manager, Intern, Co-op and other student placements, Contract), a required language other than English ("French Speaking"; not "English or French speaking", nor a language that is the product or market; `filter_config.LANGUAGES`), Machine Learning Engineer roles (`filter_config.ML_ENGINEER_WORDS`, with exceptions for AI application and ML platform / infrastructure work), hardware disciplines (Mechanical, Electrical, Firmware and the like, unless the title also says Software), experience 3 to 6 years for Tier 1 and Tier 1 Startups (overlap rule).
    **Visa label** (`pipeline/visa.py`, Brick 25; display only, never a filter): one of Sponsors visa / No sponsorship / Remote OK / India-based / Unknown, the first that applies: India among the job's countries → India-based (a Bengaluru role "must be authorized to work in India" stays India-based); the YC listing's visa field (Brick 27; "US citizen/visa only" is No sponsorship for a US job or one with no readable country; for a job only outside the US it says nothing, so the description decides, else Unknown); explicit description phrases, sentence by sentence (a negated sponsorship or a work-authorization requirement → No sponsorship, checked first; a sponsor word within 8 words of visa / H-1B / work permit / immigration → Sponsors visa; both in one posting → Unknown); a remote role whose location says anywhere / worldwide / global → Remote OK; else Unknown. Never from company size, or from a country alone. Relocation help alone, conference or benefits "sponsorship" and travel visas say nothing. Refreshed only from listings with a description (like the years); recomputed when ranking fetches a full posting. After a rule change, `python -m jobagent.jobs.visa --relabel [--dry-run]` recomputes stored labels of jobs with a listing visa field; a row whose description text is not stored keeps a label that may come from that description, except a missing/Unknown label or the old citizens-only No sponsorship on a job only outside the US. Finding (14 Dec 2026): of 541 postings searched (359 stored descriptions, 182 on the 17 startup boards) none offered sponsorship; one required US work authorization.
 4. **LLM rank** only jobs where `first_seen` is this run. Input: job description + my CV (source of truth for skills, projects and experience). Output via OpenAI Structured Outputs: score 0–100, fit (High / Medium / Low), one-line reason. Batched, small model.
-5. **Mark stale:** a job missing for 3 consecutive runs is closed.
+5. **Mark stale:** a job missing from its board for 3 full crawls in a row is closed, before the email is built (`jobs/run.stale_step`; it was written but never called until 26 Dec 2026). A crawl that failed or returned nothing does not count as a miss. Amazon is read page by page, never in full, so its closed jobs are not noticed yet (TODO.md). A closed job that is listed again is active again, and is not emailed twice.
 
 Links in the digest always come from source data, never from LLM output.
 
@@ -273,12 +273,12 @@ Links in the digest always come from source data, never from LLM output.
 
 ## 8. Digest email
 
-One HTML email per run, ordered by how hard each role is to get and how much it matters, with every section capped so Tier 1 is never buried.
+One HTML email per run, ordered by how hard each role is to get and how much it matters, with at most 40 job lines.
 
 | Order | Section | Content | Cap |
 | --- | --- | --- | --- |
 | 1 | Tier 1 — India | New jobs, High and Medium | None |
-| 2 | Tier 1 — Europe | New jobs; star on US-transfer-path companies | Top 10 |
+| 2 | Tier 1 — Europe | New jobs, High and Medium; star on US-transfer-path companies | None |
 | 3 | Hot signals | Startups with a signal from the last 7 days not shown yet, newest first (new batch last, at most 2): each new role (location, visa label, job code, link) or the signal in plain words, one_liner, why_you if a fit is cached | Top 5 |
 | 4 | Tier 1 Startups — Open roles | Two sections: **Can apply** (India, Europe hubs, remote including India, and no country: bare "Remote" tagged "Remote (unspecified)", unreadable locations "Location unclear") and **Outreach only** (every other location); visa label on each line | High in full, top 10 Medium, rest compact |
 | 5 | Other — India | Only if triggered (§4): new jobs, High only, compact rows below Tier 1 | Top 5 |
@@ -286,11 +286,15 @@ One HTML email per run, ordered by how hard each role is to get and how much it 
 | 7 | Outreach tracker | Drafts waiting, follow-ups due, replies | n/a |
 | 8 | Unreviewed companies (v2, with VC ingestion) | New companies with a suggested tier | n/a |
 
+**40 job lines** (`digest/select.MAX_LINES`), all job sections together: High first, then by score, then newest. At least 10 of them (`STARTUP_LINES`) are for startup jobs when there are that many, so a Tier 1 backlog cannot hold startups back; places one side does not need go to the other. The rest are not marked as emailed: one line at the top says "N more jobs are waiting for the next emails", and they compete again next time. A role that waits is not shown under Hot signals either. The subject counts what is shown.
+
 Each job line: score badge · job code · company · title · location · required experience · pay (the board's own pay text, else the structured yearly salary, e.g. "£90K–£150K") · days since posted · one-line reason · Apply link.
 
 **Slow runs:** a run that passes 16 of its 20 minutes, or never finishes, is one line in the warnings box: its own email if there is one, else the next email sent, and once only. Each full sending run records its time and slowest step in `ingest_run` (name `run_time`, `db/run_times.py`). A failure before the process starts (install, migration) leaves no row and is not reported this way. The run summary shows the time of every step, and each step is logged as it ends.
 
 **Warnings** appear above the sections of the next digest sent (Brick 27): the YC directory blocked for 3 runs in a row (it skips every run after a block until `--unblock`, so the runs started since the block are counted), and the YC job pages host blocked 3 runs in a row. A warning alone sends no email.
+
+**Broken boards** (`db/board_health.py`): one warning line names every companies.yaml board that failed two full sending runs in a row, and since when. Failed: any error (gone, 403, timeout, not stored), or a Greenhouse, Lever or Ashby board that lists nothing although we have stored jobs from it. Each outage is said in one email; a failed send says it again, and a board that recovers and breaks again is a new outage. The state is in `source.crawl_state["health"]`. Dry runs and `--company` runs do not count.
 
 **Startup companies (Brick 29)** (`digest/startups.py`):
 
@@ -303,7 +307,7 @@ Each job line: score badge · job code · company · title · location · requir
 
 **Footer** (email only, never logged): "Matched against: <current title> at <company> · <top 3 domains> · CV updated <date>", plus "check your CV" when the file is over 90 days old. The date is the CV file's Last-Modified; left out when unreadable.
 
-**Size:** Gmail cuts an email off at about 102 KB. 62 full job lines + 10 companies take 72 KB; about 95 full lines fit. Job lines have no cap, so above 100 KB a note at the top says to open the entire message. The run summary prints the size.
+**Size:** Gmail cuts an email off at about 102 KB. 62 full job lines + 10 companies take 72 KB; about 95 full lines fit. With 40 job lines an email stays well below that; above 100 KB a note at the top says to open the entire message. The run summary prints the size.
 
 Subject carries the counts, e.g. "14 new: 8 Tier 1, 6 Startup · 5 to reach out to · 3 startups with news" (Take your shot, then Hot signals). No new jobs or startups → no email.
 
@@ -418,7 +422,7 @@ The main failure mode is silent: a source quietly returns zero jobs because the 
 
 | Risk | Detection | Response |
 | --- | --- | --- |
-| Source breaks silently | Job count falls below 30% of its 7-day average, or schema hash changes | Mark unhealthy, trigger discovery agent, list it in the digest footer |
+| Source breaks silently | Today: two failed or empty full runs in a row (companies.yaml boards, §8). Later: job count below 30% of its 7-day average, or schema hash changes | Today: one warning line in the digest. Later: mark unhealthy, trigger discovery agent |
 | Source errors (403, 429, timeout) | Error rate per source | Backoff retries, then a dead-letter table; run continues |
 | Duplicate email on retry | Run table stores emailed job IDs | Skip anything already sent |
 | LLM cost spike | Cost per run logged | Hard budget per run; over budget → rank top N by rule score only |
@@ -532,3 +536,5 @@ Detailed tasks: [TODO.md](../TODO.md).
 | Cron backup (3 Dec 2026) | Removed cron backup: it hid Logic App failures from the health check. The keep-alive workflow went with it (nothing scheduled left to pause) |
 | Reply commands (26 Dec 2026) | On by default (`COMMANDS_ENABLED=false` switches them off). Read at the start of every full sending run. A skip or snooze hides the company from Hot signals and suggestions, not its jobs. Two numbers on one line is an error, never a guess. `snooze` after a contact is 60 days, like a skip |
 | Machine Learning Engineer roles (26 Dec 2026) | Dropped at any level: I am not applying for them. Kept: AI Engineer, Applied AI, LLM, GenAI, AI agent, AI/ML Engineer, ML platform and ML infrastructure (backend work). "Platform" alone does not keep one ("Machine Learning Engineer, Growth Platform"). The rule is the shared title check, so signals and suggestions follow it |
+| Tier 1 list (26 Dec 2026) | 52 companies in companies.yaml, all T1, OpenAI and Palantir included; every board checked by hand to belong to the company. Presence flags from the engineering jobs on the board that day; `us_transfer_path` when it had 20 or more in the US. Not added: Spotify and Confluent (empty boards). No Site Reliability, Data or Research Engineer titles |
+| Digest size (26 Dec 2026) | At most 40 job lines an email, High first, then score; at least 10 for startup jobs; the rest wait, unmarked, for the next emails |

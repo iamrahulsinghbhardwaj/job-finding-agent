@@ -1,5 +1,6 @@
 """Test doubles for the CV profile: an in-memory PDF and a fake OpenAI client (no network)."""
 
+import asyncio
 from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any, cast
@@ -70,6 +71,7 @@ class FakeOpenAI:
     async def _parse(self, **kwargs: Any) -> Any:
         self.requests.append(kwargs)
         result = self.results.pop(0)
+        await asyncio.sleep(0)  # like a real call: the others get to run meanwhile
         if isinstance(result, BaseException):
             raise result
         return result

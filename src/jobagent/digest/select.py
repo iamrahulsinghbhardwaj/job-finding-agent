@@ -17,9 +17,14 @@ The startup companies (digest/startups.py) sit around the startup jobs: Hot sign
 your shot after (HLD §8). Companies are numbered 1..N across both, for the reply commands; jobs are
 never numbered, they carry a code that is the same in every email (J<job id>).
 
+One email shows at most MAX_LINES job lines over all job sections: High first, then by score. At least
+STARTUP_LINES of them are kept for startup jobs (when there are that many), so a Tier 1 backlog cannot
+hold startups back. The rest wait: they are counted in one line, not marked as emailed, and compete again
+in the next email.
+
 Every job section follows one rule: all High jobs in full; the top MEDIUM_FULL Medium jobs in full;
-every other Medium job as a compact row (score, company, title, city, link). Nothing is held back:
-everything in the digest counts as emailed once it is sent.
+every other Medium job as a compact row (score, company, title, city, link). Everything shown counts as
+emailed once it is sent.
 
 Exact duplicates (same company, title, city and description hash) are one line: the best score,
 "+N identical posting(s)", and every job id. Jobs without a description hash are never merged.
@@ -42,6 +47,8 @@ from jobagent.pipeline.rank import RULE_MODEL
 from jobagent.pipeline.visa import visa_label
 
 MEDIUM_FULL = 10
+MAX_LINES = 40  # job lines in one email, all sections together
+STARTUP_LINES = 10  # of those, kept for startup jobs; unused ones go to Tier 1
 FITS = ("High", "Medium")
 INDIA = "Tier 1 — India"
 EUROPE = "Tier 1 — Europe"
@@ -196,6 +203,17 @@ class Digest:
     footer: str | None = None  # private: the email only, never logged
     commands: bool = False  # show the reply-command hints
     replies: ReplyBlock = ReplyBlock()  # opens the email; alone it never makes one
+    waiting: int = 0  # job lines left for the next emails (MAX_LINES)
+    waiting_ids: frozenset[int] = frozenset()  # their job ids: not emailed, and not in Hot signals either
+    board_ids: tuple[int, ...] = ()  # the sources a warning is about, recorded before sending
+
+    @property
+    def waiting_text(self) -> str | None:
+        if not self.waiting:
+            return None
+        if self.waiting == 1:
+            return "1 more job is waiting for the next email"
+        return f"{self.waiting} more jobs are waiting for the next emails"
 
     @property
     def numbered(self) -> tuple[tuple[int, CompanyLine], ...]:
@@ -270,6 +288,7 @@ def select_digest(
     footer: str | None = None,
     commands: bool = False,
     replies: ReplyBlock = ReplyBlock(),
+    board_ids: tuple[int, ...] = (),
 ) -> Digest | None:
     """The next digest, or None when there is nothing new to send (no job and no company)."""
     emailed = emailed_job_ids(session)
@@ -283,6 +302,7 @@ def select_digest(
         footer=footer,
         commands=commands,
         replies=replies,
+        board_ids=board_ids,
     )
 
 
@@ -296,6 +316,7 @@ def build_digest(
     footer: str | None = None,
     commands: bool = False,
     replies: ReplyBlock = ReplyBlock(),
+    board_ids: tuple[int, ...] = (),
 ) -> Digest | None:
     """Pure: qualified rows -> sections, merged and ordered; None when empty."""
     by_section: dict[str, list[DigestRow]] = {name: [] for name in SECTIONS}
@@ -303,15 +324,31 @@ def build_digest(
         section = _section_of(row)
         if section is not None and row.fit in FITS:  # Low never goes out, whatever the caller passed
             by_section[section].append(row)
-    sections = [
-        _section(name, items, today, stars=name == EUROPE) for name, items in by_section.items() if items
-    ]
-    sections = [s for s in sections if s.count]
+    lines = {
+        name: [_line(group, today, stars=name == EUROPE) for group in _merge(items)]
+        for name, items in by_section.items()
+    }
+    shown = _capped(lines)
+    waiting = [line for name in SECTIONS for line in lines[name] if line not in shown[name]]
+    sections = [_section(name, kept) for name, kept in shown.items() if kept]
     companies = len(hot) + len(shots)
     if not sections and not companies:
         return None
     subject = subject_for(sections, len(shots), len(hot))
-    return Digest(sections, subject, today, warnings, tuple(hot), tuple(shots), footer, commands, replies)
+    return Digest(
+        sections,
+        subject,
+        today,
+        warnings,
+        tuple(hot),
+        tuple(shots),
+        footer,
+        commands,
+        replies,
+        waiting=len(waiting),
+        waiting_ids=frozenset(i for line in waiting for i in line.job_ids),
+        board_ids=board_ids,
+    )
 
 
 def subject_for(sections: Sequence[Section], shots: int = 0, hot: int = 0) -> str:
@@ -466,18 +503,30 @@ def _section_of(row: DigestRow) -> str | None:
     return None
 
 
-def _section(name: str, rows: list[DigestRow], today: date, *, stars: bool) -> Section:
-    lines = sorted(
-        (_line(group, today, stars) for group in _merge(rows)),
-        key=lambda line: (-line.score, _age(line), line.title),
+def _order(line: DigestLine) -> tuple[bool, int, int, str, int]:
+    """High first, then the score, then newest."""
+    return (line.fit != "High", -line.score, _age(line), line.title, min(line.job_ids))
+
+
+def _capped(lines: dict[str, list[DigestLine]]) -> dict[str, list[DigestLine]]:
+    """At most MAX_LINES lines over all sections, best first, each section in order. The best STARTUP_LINES
+    startup lines are always among them."""
+    ranked = sorted(
+        ((name, line) for name, found in lines.items() for line in found), key=lambda item: _order(item[1])
     )
+    kept = [item for item in ranked if item[0] not in TIER_1_SECTIONS][:STARTUP_LINES]
+    kept += [item for item in ranked if item not in kept][: MAX_LINES - len(kept)]
+    return {name: sorted((line for n, line in kept if n == name), key=_order) for name in lines}
+
+
+def _section(name: str, lines: list[DigestLine]) -> Section:
     high = [line for line in lines if line.fit == "High"]
     medium = [line for line in lines if line.fit == "Medium"]
     return Section(
         name,
         full=high + medium[:MEDIUM_FULL],
         compact=medium[MEDIUM_FULL:],
-        stars=stars and any(line.star for line in lines),
+        stars=any(line.star for line in lines),
     )
 
 
@@ -499,7 +548,7 @@ def _merge(rows: list[DigestRow]) -> list[list[DigestRow]]:
     return list(groups.values())
 
 
-def _line(group: list[DigestRow], today: date, stars: bool) -> DigestLine:
+def _line(group: list[DigestRow], today: date, *, stars: bool) -> DigestLine:
     best = max(group, key=lambda r: (r.score, -(r.job_id)))
     location = place_name(best.city, best.country, best.location_raw)
     return DigestLine(
