@@ -39,7 +39,8 @@ def test_blocked_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
 
 def test_unknown_company_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--company", "nope", "--path", REGISTRY]) == 1
-    assert "Known: amazon, microsoft, openai, palantir, stripe" in capsys.readouterr().err
+    known = capsys.readouterr().err.split("Known: ")[1].strip().split(", ")
+    assert {"amazon", "microsoft", "openai", "palantir", "stripe"} <= set(known)
 
 
 def test_platform_without_adapter_exits_1(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

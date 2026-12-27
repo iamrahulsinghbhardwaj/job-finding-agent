@@ -61,8 +61,8 @@ from jobagent.core.registry import (
 from jobagent.core.settings import Settings
 from jobagent.core.timing import StepTimer
 from jobagent.core.tokens import Tokenizer, TokenizerError, ensure_encoding_file, load_tokenizer
+from jobagent.db import board_health, repo, run_times
 from jobagent.db import commands as command_store
-from jobagent.db import repo, run_times
 from jobagent.db import startup_boards as board_store
 from jobagent.db import yc_jobs as yc_store
 from jobagent.db.session import make_engine
@@ -288,6 +288,7 @@ class RunOutput:
     yc_jobs_note: str | None = None  # the YC job pages step and the duplicate merge (counts only)
     signal_note: str | None = None  # signals found from stored data (counts only)
     suggest_note: str | None = None  # take-your-shot suggestions (counts only)
+    stale_note: str | None = None  # jobs closed after MISSED_RUNS missed runs (count only)
 
 
 @dataclass(frozen=True)
@@ -536,9 +537,11 @@ async def _run(
         finally:
             yc_pages.cancel()  # does nothing once it is done
         with timer.step("yc pages store"):
+            stale = [stale_step(session)]  # before the merge: a closed board job cannot hide its YC listing
             result, yc_companies, yc_jobs_note = _yc_jobs_store(
                 session, result, yc_plan, yc_fetched, yc_jobs_note
             )
+        stale.append(stale_step(session))  # the YC pages just stored
         filtering = timer.now()
         signal_note = signals_step(session)
         extra = startup_companies(startups)
@@ -557,6 +560,7 @@ async def _run(
             startup_slugs=frozenset(c.slug for c in extra),
             yc_jobs_note=yc_jobs_note,
             signal_note=signal_note,
+            stale_note=stale_summary(stale),
         )
         missing = [name.upper() for name in RANK_SETTINGS if getattr(settings, name) is None]
         if missing:
@@ -683,6 +687,45 @@ def commands_step(session: Session, settings: Settings, inbox_factory: InboxFact
     return line
 
 
+MISSED_RUNS = 3  # full crawls in a row without a job before it counts as closed
+
+
+def stale_step(session: Session) -> int | str:
+    """Close the jobs their board no longer lists (repo.mark_stale), committed on its own: the count, or the
+    error type. A failure never stops the run. Failed and empty crawls are not missed runs (upsert_jobs)."""
+    try:
+        closed = repo.mark_stale(session, MISSED_RUNS)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        return type(exc).__name__
+    return closed
+
+
+def stale_summary(results: Sequence[int | str]) -> str:
+    closed = sum(r for r in results if isinstance(r, int))
+    failed = [r for r in results if isinstance(r, str)]
+    note = f"; failed ({', '.join(failed)})" if failed else ""
+    return f"closed jobs: {closed:,} missing from {MISSED_RUNS} full crawls in a row{note}"
+
+
+def health_step(session: Session, result: CrawlResult) -> str:
+    """Remember which companies.yaml boards did not work this run (db/board_health). Full sending runs only.
+    Counts only; a failure never stops the run."""
+    crawled = {
+        (o.company_slug, o.source): board_health.Crawled(o.fetched, o.errors)
+        for o in result.outcomes
+        if not o.blocked
+    }
+    try:
+        bad = board_health.record(session, crawled, now_utc())
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        return f"board check: failed ({type(exc).__name__})"
+    return f"board check: {bad} of {len(crawled)} boards not working"
+
+
 def signals_step(session: Session) -> str:
     """Signals from what this run stored (pipeline/signals), committed on their own. Any failure is
     reported in the run summary as "signals: failed (<ErrorType>)" and never stops ranking or the
@@ -760,6 +803,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             output = asyncio.run(
                 _run(session, companies, specs, settings, yc, boards, startup, yc_jobs, clock.timer)
             )
+            health_note = None
+            if not args.dry_run and not partial:
+                health_note = health_step(session, output.crawl)
             if output.profile is not None:
                 with clock.timer.step("digest"):
                     digest_lines, digest_code = digest_step(
@@ -777,6 +823,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if note:
             print(note)
     print(format_summary(output.crawl, output.signal_note))
+    for note in (output.stale_note, health_note):
+        if note:
+            print(note)
     print(format_filter(output.report, output.passed_new, output.startup_slugs))
     if output.rank is not None and output.ledger is not None:
         print(format_rank(output.rank, output.ledger))
@@ -837,7 +886,8 @@ def format_digest_counts(digest: Digest) -> str:
     parts = ", ".join(f"{s.name}: {len(s.full)} full + {len(s.compact)} compact" for s in digest.sections)
     companies = f"{len(digest.hot)} hot signals, {len(digest.shots)} take your shot" if digest.items else ""
     body = "; ".join(p for p in (parts, companies) if p)
-    return f"digest: {digest.count} lines ({len(digest.job_ids)} jobs); {body}"
+    waiting = f", {digest.waiting} waiting" if digest.waiting else ""
+    return f"digest: {digest.count} lines ({len(digest.job_ids)} jobs){waiting}; {body}"
 
 
 def write_and_count(digest: Digest) -> tuple[str, Path]:
@@ -878,6 +928,14 @@ def next_digest(
         replies = ReplyBlock()
         lines.append(f"commands block: failed ({type(exc).__name__})")
         warnings += (REPLIES_FAILED,)
+    board_ids: tuple[int, ...] = ()
+    try:
+        broken = board_health.warning(session)
+        if broken is not None:
+            warnings, board_ids = (*warnings, broken.text), broken.source_ids
+    except Exception as exc:
+        session.rollback()
+        lines.append(f"board check: warning failed ({type(exc).__name__})")
     jobs = select_digest(session, profile.effective_hash, now.date())  # the job sections alone
     try:
         startups = startup_lines(
@@ -885,7 +943,7 @@ def next_digest(
             now=now,
             effective_hash=profile.effective_hash,
             suggest_enabled=bool(settings.suggest_enabled),
-            in_email=jobs.job_ids if jobs else frozenset(),
+            in_email=jobs.job_ids | jobs.waiting_ids if jobs else frozenset(),
         )
     except Exception as exc:  # the type only: a message can quote values
         session.rollback()
@@ -908,6 +966,7 @@ def next_digest(
         footer=footer,
         commands=settings.commands_on,
         replies=replies,
+        board_ids=board_ids,
     )
     return digest, lines
 

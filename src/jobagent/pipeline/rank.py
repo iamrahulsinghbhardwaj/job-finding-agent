@@ -296,11 +296,12 @@ async def rank_jobs(
         messages, cut = build_messages(profile, item.job, item.company, tokenizer)
         reserve = prompt_tokens(tokenizer, messages) + MAX_OUTPUT_TOKENS
         fallback = "llm_error"
-        for _ in range(ATTEMPTS):
-            if not budget.reserve(reserve):
-                fallback = "budget"
-                break
-            async with semaphore:
+        async with semaphore:  # held for both attempts, so a retry keeps its place in the priority order
+            for _ in range(ATTEMPTS):
+                # Reserved when the job's turn comes: jobs still waiting must not hold the budget.
+                if not budget.reserve(reserve):
+                    fallback = "budget"
+                    break
                 try:
                     result, call = await llm.parse(
                         client,
@@ -316,19 +317,19 @@ async def rank_jobs(
                     budget.settle(reserve, spent)
                     log.info("rank job %d: attempt failed: %s", item.job_id, exc)
                     continue
-            budget.settle(reserve, call.input_tokens + call.output_tokens)
-            fit = fit_for(result.score)
-            return Ranked(
-                item.job_id,
-                item.job,
-                item.company,
-                result.score,
-                fit,
-                result.reason,
-                model,
-                truncated=cut,
-                fit_mismatch=fit != result.fit,
-            )
+                budget.settle(reserve, call.input_tokens + call.output_tokens)
+                fit = fit_for(result.score)
+                return Ranked(
+                    item.job_id,
+                    item.job,
+                    item.company,
+                    result.score,
+                    fit,
+                    result.reason,
+                    model,
+                    truncated=cut,
+                    fit_mismatch=fit != result.fit,
+                )
         score, fit, reason = rule_score(item.job, item.company, profile)
         return Ranked(
             item.job_id,

@@ -9,7 +9,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 
 ## Open decisions
 
-- [ ] Confirm the ~50 Tier 1 companies (incl. whether Flipkart, PhonePe, Razorpay, CRED, Swiggy, Zomato, Meesho count as Tier 1)
+- [x] Confirm the ~50 Tier 1 companies (26 Dec 2026: 52, incl. Razorpay, CRED and Meesho; Flipkart, PhonePe, Swiggy and Zomato have no known board yet)
 - [x] Upload CV (PDF) to a private Azure Blob container; create a read-only SAS URL for that blob (with expiry); save it as the `CV_BLOB_SAS_URL` secret
 - [ ] Decide hours per week committed to this project
 - [ ] Confirm experience rule: roles asking 4+ years, Tier 1 capped at 6
@@ -48,7 +48,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [x] Optional dead-man's switch: `HEALTHCHECK_URL` pinged after each successful sending run
 
 **Registry**
-- [ ] `companies.yaml` seed: ~50 Tier 1 with careers URL, platform, India/Europe presence, `us_transfer_path`
+- [x] `companies.yaml` seed: ~50 Tier 1 with platform, India/Europe presence, `us_transfer_path`
 - [x] Loader that upserts the registry into the DB
 
 **Adapters**
@@ -56,7 +56,7 @@ Design: [docs/HLD.md](docs/HLD.md)
 - [x] Greenhouse adapter
 - [x] Lever adapter
 - [x] Ashby adapter
-- [ ] Eightfold adapter (Microsoft, Netflix): `pcsx/search` + `pcsx/position_details` (Microsoft: blocked, see Brick 8; covered by job-alert emails instead)
+- [ ] Eightfold adapter, not written yet (Microsoft, Netflix): `pcsx/search` + `pcsx/position_details` (Microsoft: blocked, see Brick 8; covered by job-alert emails instead)
 - [x] Amazon adapter (`search.json`, split by category to stay under the 10,000 cap)
 - [ ] Contract tests per adapter against recorded responses
 - [x] Incremental crawl: paged sources stop a query at the first page of already-stored ids (`max_pages` hard cap); board sources fetch the whole board
@@ -233,6 +233,15 @@ Specs and order: [docs/bricks/README.md](docs/bricks/README.md). Brick numbers n
 
 ## v2
 
+- [ ] Tier 1 list, left out on purpose on 26 Dec 2026 (counts from the boards that day):
+  - 62 plain "Software Engineer" titles without a level or years: show them with a label, without new-grad roles
+  - Cloudflare: its locations say "Hybrid"; read the real place from Greenhouse's `offices` field, then add it
+  - Celonis and Fivetran: decide whether to add them
+  - 71 Ashby jobs match only through a secondary location, which the filter does not read
+  - Spotify (empty Lever board) and Confluent (moved to IBM's careers site): look again later
+- [ ] Digest: compact rows show no age or years; most lines are compact while a backlog goes out
+- [ ] Specialist-tool titles pass the filter as Medium ("Workato Engineer", "IAM Engineer"): decide whether to drop them
+- [ ] The last job on a board never closes: an empty board does not count as a missed run (a broken board looks the same)
 - [ ] `undo N`: take back a wrong `skip` or `snooze` (today it hides the company for 60 or 30 days)
 - [ ] Suggester rubric is too generous for ML/data CVs on backend-only roles (7/12 vs 10/12 before). Fix before
   anyone with an ML CV uses the agent; likely needs a discipline check in code, not more wording.

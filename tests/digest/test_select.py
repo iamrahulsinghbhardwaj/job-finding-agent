@@ -9,8 +9,10 @@ from jobagent.digest.select import (
     EUROPE,
     INDIA,
     LOCATION_UNCLEAR,
+    MAX_LINES,
     MEDIUM_FULL,
     STARTUP_CAN,
+    STARTUP_LINES,
     STARTUP_OUTREACH,
     DigestRow,
     build_digest,
@@ -274,3 +276,78 @@ def test_startup_sections_follow_the_high_medium_rule() -> None:
     ]
     outreach = section(build_digest(rows, TODAY), STARTUP_OUTREACH)
     assert (len(outreach.full), len(outreach.compact)) == (2 + MEDIUM_FULL, 2)
+
+
+# --- at most MAX_LINES lines in one email --------------------------------------------------------
+
+
+def shown(digest: object) -> list[int]:
+    assert digest is not None
+    return [line.job_ids[0] for s in digest.sections for line in s.lines]  # type: ignore[attr-defined]
+
+
+def test_exactly_the_limit_leaves_nothing_waiting() -> None:
+    digest = build_digest([row(i) for i in range(MAX_LINES)], TODAY)
+    assert digest is not None
+    assert (digest.count, digest.waiting, digest.waiting_text) == (MAX_LINES, 0, None)
+
+
+def test_the_limit_is_shared_by_the_sections_high_first_then_score() -> None:
+    india = [row(i, 60 + i % 10) for i in range(30)]  # Medium
+    europe = [row(100 + i, 76 + i % 20, country="IE", city="Dublin") for i in range(30)]  # High
+    digest = build_digest(india + europe, TODAY)
+    assert digest is not None
+    assert section(digest, EUROPE).count == 30  # every High, although Europe comes second
+    kept = section(digest, INDIA).lines
+    assert len(kept) == MAX_LINES - 30
+    left_out = {i for i in range(30)} - {line.job_ids[0] for line in kept}
+    assert min(line.score for line in kept) >= max(60 + i % 10 for i in left_out)
+    assert digest.subject == "40 new: 40 Tier 1"  # what is shown, not what waits
+
+
+def test_high_goes_before_a_better_scored_medium() -> None:
+    rows = [row(i, 70, fit="High") for i in range(MAX_LINES)] + [row(99, 74)]
+    digest = build_digest(rows, TODAY)
+    assert 99 not in shown(digest)
+    assert digest is not None
+    assert digest.waiting_ids == {99}
+
+
+def test_a_tier_1_backlog_leaves_room_for_the_best_startup_jobs() -> None:
+    rows = [row(i, 95) for i in range(200)] + [startup(1000 + i, 50 + i) for i in range(15)]
+    digest = build_digest(rows, TODAY)
+    assert digest is not None
+    startups = [i for i in shown(digest) if i >= 1000]
+    assert startups == [1014 - n for n in range(STARTUP_LINES)]  # the best of them
+    assert digest.count == MAX_LINES
+
+
+def test_startup_places_not_needed_go_to_tier_1_and_the_other_way_round() -> None:
+    few = build_digest([row(i, 95) for i in range(60)] + [startup(1000, 50)], TODAY)
+    assert few is not None
+    assert (section(few, INDIA).count, section(few, STARTUP_CAN).count) == (MAX_LINES - 1, 1)
+    many = build_digest([row(i, 95) for i in range(5)] + [startup(1000 + i, 60) for i in range(60)], TODAY)
+    assert many is not None
+    assert (section(many, INDIA).count, section(many, STARTUP_CAN).count) == (5, MAX_LINES - 5)
+
+
+def test_waiting_jobs_are_not_emailed_and_come_next_until_none_is_left() -> None:
+    rows = [row(i, 50 + i % 45) for i in range(90)] + [startup(1000 + i, 60) for i in range(5)]
+    seen: list[int] = []
+    waiting = []
+    while digest := build_digest([r for r in rows if r.job_id not in seen], TODAY):
+        assert not digest.job_ids & digest.waiting_ids
+        assert len(digest.job_ids) + len(digest.waiting_ids) == len(rows) - len(seen)
+        seen += digest.job_ids
+        waiting.append(digest.waiting)
+    assert waiting == [55, 15, 0]
+    assert sorted(seen) == sorted(r.job_id for r in rows)  # each once
+
+
+def test_identical_postings_are_one_line_and_wait_together() -> None:
+    rows = [row(i, 90) for i in range(MAX_LINES)]
+    rows += [row(100 + i, 60, title="Same", description_hash="same") for i in range(3)]
+    digest = build_digest(rows, TODAY)
+    assert digest is not None
+    assert digest.waiting_text == "1 more job is waiting for the next email"
+    assert digest.waiting_ids == {100, 101, 102}

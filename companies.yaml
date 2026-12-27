@@ -70,10 +70,9 @@ companies:
       - platform: greenhouse
         tenant: stripe
 
-  # Test entry for the Lever adapter (tier OTHER per brick 6). Office flags read from the board.
   - slug: palantir
     name: Palantir
-    tier: OTHER
+    tier: T1
     india_presence: false
     europe_presence: true
     us_transfer_path: true
@@ -81,10 +80,9 @@ companies:
       - platform: lever
         tenant: palantir
 
-  # Test entry for the Ashby adapter (tier OTHER like palantir; may become T1 as an AI lab).
   - slug: openai
     name: OpenAI
-    tier: OTHER
+    tier: T1
     india_presence: true
     europe_presence: true
     us_transfer_path: true
@@ -92,22 +90,483 @@ companies:
       - platform: ashby
         tenant: openai
 
-# TODO: other Tier 1 companies named in docs/HLD.md. Platform and tenant to be
-# confirmed per company before adding (no guesses).
-#   - google
-#   - apple
-#   - meta        (HLD: via job-alert emails, not crawling)
-#   - netflix
-#   - uber
-#   - databricks
-#
-# TODO: open decision in TODO.md, whether these count as Tier 1:
-#   - flipkart
-#   - phonepe
-#   - razorpay
-#   - cred
-#   - swiggy
-#   - zomato
-#   - meesho
-#
-# TODO: rest of the ~50 hand-picked Tier 1 list (to be confirmed).
+  # The Tier 1 list (set by Rahul, 26 Dec 2026). Presence flags: engineering jobs seen on the board that day.
+  # us_transfer_path: 20 or more US engineering jobs.
+  - slug: databricks
+    name: Databricks
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: databricks
+
+  - slug: sarvam-ai
+    name: Sarvam AI
+    tier: T1
+    india_presence: true
+    europe_presence: false
+    us_transfer_path: false
+    sources:
+      - platform: ashby
+        tenant: sarvam
+
+  - slug: anthropic
+    name: Anthropic
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: anthropic
+
+  - slug: okta
+    name: Okta
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: okta
+
+  - slug: snowflake
+    name: Snowflake
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: ashby
+        tenant: snowflake
+
+  - slug: rubrik
+    name: Rubrik
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: rubrik
+
+  - slug: gitlab
+    name: GitLab
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: gitlab
+
+  - slug: imc-trading
+    name: IMC Trading
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: imc
+
+  - slug: tower-research-capital
+    name: Tower Research Capital
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: towerresearchcapital
+
+  - slug: coinbase
+    name: Coinbase
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: coinbase
+
+  - slug: wiz
+    name: Wiz
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: wizinc
+
+  - slug: meesho
+    name: Meesho
+    tier: T1
+    india_presence: true
+    europe_presence: false
+    us_transfer_path: false
+    sources:
+      - platform: lever
+        tenant: meesho
+
+  - slug: glean
+    name: Glean
+    tier: T1
+    india_presence: true
+    europe_presence: false
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: gleanwork
+
+  - slug: mistral-ai
+    name: Mistral AI
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: ashby
+        tenant: mistral.ai
+
+  - slug: mongodb
+    name: MongoDB
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: mongodb
+
+  - slug: optiver
+    name: Optiver
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: optiverus
+
+  - slug: datadog
+    name: Datadog
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: datadog
+
+  - slug: hudson-river-trading
+    name: Hudson River Trading
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: wehrtyou
+
+  - slug: jane-street
+    name: Jane Street
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: janestreet
+
+  - slug: jump-trading
+    name: Jump Trading
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: jumptrading
+
+  - slug: adyen
+    name: Adyen
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: adyen
+
+  - slug: airbnb
+    name: Airbnb
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: airbnb
+
+  - slug: elastic
+    name: Elastic
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: elastic
+
+  - slug: zscaler
+    name: Zscaler
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: zscaler
+
+  - slug: sentinelone
+    name: SentinelOne
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: sentinellabs
+
+  - slug: together-ai
+    name: Together AI
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: togetherai
+
+  - slug: cohere
+    name: Cohere
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: ashby
+        tenant: cohere
+
+  - slug: scale-ai
+    name: Scale AI
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: scaleai
+
+  - slug: clickhouse
+    name: ClickHouse
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: ashby
+        tenant: clickhouse
+
+  - slug: pure-storage
+    name: Pure Storage
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: purestorage
+
+  - slug: drw
+    name: DRW
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: drweng
+
+  - slug: grafana-labs
+    name: Grafana Labs
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: grafanalabs
+
+  - slug: perplexity
+    name: Perplexity
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: ashby
+        tenant: perplexity
+
+  - slug: squarepoint-capital
+    name: Squarepoint Capital
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: squarepointcapital
+
+  - slug: robinhood
+    name: Robinhood
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: robinhood
+
+  - slug: qube-research-technologies
+    name: Qube Research & Technologies
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: quberesearchandtechnologies
+
+  - slug: affirm
+    name: Affirm
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: affirm
+
+  - slug: wayve
+    name: Wayve
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: ashby
+        tenant: wayve
+
+  - slug: point72
+    name: Point72
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: point72
+
+  - slug: elevenlabs
+    name: ElevenLabs
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: ashby
+        tenant: elevenlabs
+
+  - slug: flow-traders
+    name: Flow Traders
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: flowtraders
+
+  - slug: isomorphic-labs
+    name: Isomorphic Labs
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: isomorphiclabs
+
+  - slug: nebius
+    name: Nebius
+    tier: T1
+    india_presence: true
+    europe_presence: true
+    us_transfer_path: true
+    sources:
+      - platform: greenhouse
+        tenant: nebius
+
+  - slug: snyk
+    name: Snyk
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: ashby
+        tenant: snyk
+
+  - slug: temporal
+    name: Temporal
+    tier: T1
+    india_presence: false
+    europe_presence: true
+    us_transfer_path: false
+    sources:
+      - platform: ashby
+        tenant: temporal
+
+  - slug: razorpay
+    name: Razorpay
+    tier: T1
+    india_presence: true
+    europe_presence: false
+    us_transfer_path: false
+    sources:
+      - platform: greenhouse
+        tenant: razorpaysoftwareprivatelimited
+
+  - slug: cred
+    name: CRED
+    tier: T1
+    india_presence: true
+    europe_presence: false
+    us_transfer_path: false
+    sources:
+      - platform: lever
+        tenant: cred
+
+# Wanted, but not readable today (checked 26 Dec 2026):
+#   - google, apple, uber: own careers sites, need their own adapters
+#   - meta: job-alert emails (HLD), not crawling
+#   - netflix: Eightfold, no adapter yet
+#   - phonepe, swiggy: no board found (404)
+#   - spotify: its Lever board is empty
+#   - confluent: its careers site now goes to IBM's, and its Ashby board is empty
+#   - flipkart, zomato: platform not looked up yet

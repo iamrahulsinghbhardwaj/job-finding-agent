@@ -148,3 +148,36 @@ def test_only_a_full_sending_run_reads_replies_and_before_the_crawl(
     with pytest.raises(StopError):
         main(["--path", REGISTRY, *args])
     assert order == ["replies"] * read + ["crawl"]
+
+
+@pytest.mark.parametrize(("args", "judged"), [([], 1), (["--dry-run"], 0), (["--company", "stripe"], 0)])
+def test_only_a_full_sending_run_judges_the_boards(
+    args: list[str], judged: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+
+    class StopError(Exception):
+        pass
+
+    async def crawled(*_: object) -> MagicMock:
+        return MagicMock(profile=None)
+
+    def last_step(*_: object) -> None:
+        raise StopError
+
+    monkeypatch.setenv("DATABASE_URL", "postgresql://nobody@localhost/none")
+    for name in ("Session", "make_engine"):
+        monkeypatch.setattr(run_module, name, MagicMock())
+    for name in ("start_clock", "commands_step"):
+        monkeypatch.setattr(run_module, name, lambda *_: None)
+    monkeypatch.setattr(run_module, "_run", crawled)
+    monkeypatch.setattr(run_module, "health_step", lambda *_: calls.append("judged"))
+    monkeypatch.setattr(run_module, "finish_clock", last_step)
+    with pytest.raises(StopError):
+        main(["--path", REGISTRY, *args])
+    assert calls == ["judged"] * judged
+
+
+def test_stale_summary_is_counts_and_error_types_only() -> None:
+    assert run_module.stale_summary([12, 3]) == "closed jobs: 15 missing from 3 full crawls in a row"
+    assert run_module.stale_summary([0, "OperationalError"]).endswith("; failed (OperationalError)")

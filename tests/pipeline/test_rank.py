@@ -300,9 +300,20 @@ async def test_reservations_keep_concurrent_calls_under_the_budget() -> None:
     messages, _ = build_messages(profile(), items[0].job, items[0].company, WordTokenizer())
     one_job = sum(len(str(m.get("content")).split()) + 4 for m in messages) + MAX_OUTPUT_TOKENS
     fake = FakeOpenAI(*(completion(result()) for _ in range(10)))
-    ranked, _, _ = await rank(fake, items, budget=3 * one_job)  # all 10 start at once
-    assert sum(r.fallback is None for r in ranked) == 3
+    ranked, _, _ = await rank(fake, items, budget=3 * one_job, concurrency=10)  # all at once
+    assert [r.fallback is None for r in ranked] == [True] * 3 + [False] * 7  # the first ones win
     assert sum(r.fallback == "budget" for r in ranked) == 7
+
+
+async def test_jobs_still_waiting_do_not_hold_the_budget() -> None:
+    # The first Tier 1 backlog: far more jobs than run at once, and room for all at what they really cost.
+    items = inputs(40)
+    messages, _ = build_messages(profile(), items[0].job, items[0].company, WordTokenizer())
+    one_job = sum(len(str(m.get("content")).split()) + 4 for m in messages) + MAX_OUTPUT_TOKENS
+    fake = FakeOpenAI(*(completion(result(), prompt_tokens=10, completion_tokens=5) for _ in items))
+    ranked, _, tokens = await rank(fake, items, budget=6 * one_job, concurrency=5)
+    assert [r.fallback for r in ranked] == [None] * 40
+    assert tokens.used == 40 * 15
 
 
 class SlowOpenAI:

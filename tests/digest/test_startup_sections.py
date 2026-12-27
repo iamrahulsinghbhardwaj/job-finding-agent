@@ -14,8 +14,9 @@ import pytest
 
 from jobagent.db import signals
 from jobagent.db.models import Job
+from jobagent.digest import select as select_module
 from jobagent.digest.render import CLIP_NOTE, COMMAND_HINT, render_digest, render_text
-from jobagent.digest.select import CompanyLine, Digest, RoleNews, build_digest, subject_for
+from jobagent.digest.select import MAX_LINES, CompanyLine, Digest, RoleNews, build_digest, subject_for
 from jobagent.digest.startups import FreshSignal, role_news, signal_text, web_url
 from tests.digest.test_render import row
 
@@ -358,16 +359,17 @@ def big_digest(full: int, compact: int) -> Digest:
 
 
 def test_a_large_digest_with_every_section_full_is_under_gmails_limit() -> None:
-    # Twice the busiest normal day (31 jobs) in full, plus compact lines, every company text at its longest
-    digest = big_digest(full=52, compact=60)
-    assert digest.count == 122
-    assert len(digest.sections[0].compact) == 60
+    # A backlog: the 40 lines an email may hold, all in full, and every company text at its longest
+    digest = big_digest(full=160, compact=60)
+    assert digest.count == sum(len(s.full) for s in digest.sections) == MAX_LINES
+    assert digest.waiting > 0
     html = render_digest(digest)
     assert len(html.encode()) < 100 * 1024
     assert CLIP_NOTE not in html
 
 
-def test_an_email_over_the_limit_says_so_at_the_top() -> None:
+def test_an_email_over_the_limit_says_so_at_the_top(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(select_module, "MAX_LINES", 1000)  # 40 lines never get near it
     html = render_digest(big_digest(full=160, compact=0))
     assert len(html.encode()) > 100 * 1024
     note = CLIP_NOTE.replace('"', "&#34;")
