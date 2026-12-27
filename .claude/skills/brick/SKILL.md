@@ -26,15 +26,21 @@ stop after step 3 and show the plan.
   `docs/decision-guide.md` first. Add to the list whenever you decide something later.
 
 ## 3. Review the plan
-- Answer open questions yourself, choosing the simplest option that fits the HLD and the guide, and add each to
-  "Decisions made". Questions under "Stop and ask" go to Rahul.
+- Answer open questions yourself: use the answer already in the guide, the spec or CLAUDE.md; otherwise, if the choice
+  is safe and easy to change later, take the simplest option that fits the HLD. Add each to "Decisions made". Put what
+  is left, which must be a case under "Stop and ask", in the plan under "Questions for Rahul".
 - Run the `brick-reviewer` agent: give it the brick number and "plan review".
-- Then run the `product-reviewer` agent the same way. It speaks for Rahul, but its yes is never his approval.
+- Then run the `product-reviewer` agent the same way. It also marks each of the "Questions for Rahul"; update that
+  list as "Stop and ask" says, and add every "For Rahul" case from either reviewer. It speaks for Rahul, but its yes is
+  never his approval.
 - Fix every blocker, or write in the plan why it is wrong. Review again until no blockers; at most 2 rounds for each
   agent.
 - When the two disagree, correctness and safety win, then usefulness, then simplicity. Mark that decision "reviewers
   disagreed" in the list, and mark those where `product-reviewer` found "no rule".
-- If the spec says `Gate: plan`, show Rahul the plan and wait for his yes.
+- If the spec says `Gate: plan`, or questions for Rahul or setup he must do remain, show him the plan with all the
+  questions ("Stop and ask") and the setup ("Setup outside the repo") in one message, and wait. With `Gate: plan`,
+  wait for his yes on the plan itself: make approving it question 1, so "all recommended" covers it. Answers to other
+  questions alone are not that yes.
 
 ## 4. Build
 - Build only what the plan says, tests alongside. Update HLD and TODO as part of the brick.
@@ -62,6 +68,10 @@ skipped, and if "Decisions made" grew after step 3, run `product-reviewer` with 
 - If a fix changed code: related tests, a new patch and "diff review", then the full suite once more.
 
 ## 7. Report, then stop
+First reread every message Rahul sent in this chat and check that each request in it is done. Finish what is missing,
+with the same checks as in step 8 before reporting; if it is a "Stop and ask" case, ask first. If something can't be
+done, say so in the chat report, with the reason.
+
 Leave everything staged. Write two files first:
 - `.brick/report.md`, the details: files changed, every decision with its reason and the rule or precedent
   used, differences from the spec, test results (passed, failed, skipped, time taken), what each reviewer found and you
@@ -71,13 +81,15 @@ Leave everything staged. Write two files first:
 Then report in chat, at most 15 lines, in plain words:
 1. What Rahul will notice.
 2. Only the decisions marked "no rule" or "reviewers disagreed", one line each. If there are none, say so in one line.
-3. Not verified.
-4. His check, copied from the spec, with exact commands.
+3. Whether everything he asked for in the chat is done; name anything that isn't.
+4. Not verified.
+5. His check, copied from the spec, with exact commands.
 
-After those lines, one block with the commands for him to run: `git commit`, `git push`, and on one line
+If setup outside the repo is still needed, add it after those lines (it doesn't count towards the 15).
+Then one block with the commands for him to run: `git commit`, `git push`, and on one line
 `gh pr create --title "..." --body-file .brick/pr.md`.
-No open questions at the end: a question is either a "Stop and ask" case, asked when it came up, or already decided
-and listed.
+No open questions at the end: a question is either a "Stop and ask" case, asked with the plan or when it came up
+later, or already decided and listed.
 
 ## 8. Changes after the report
 Any later change, whether Rahul asked for it or you found it, gets all of this again without him asking: the related
@@ -89,9 +101,30 @@ When Rahul overrules a decision, also propose one new line for `docs/decision-gu
 precedent if a rule already covers it, a new rule only if none does. Show the exact line; add it only after his yes.
 The guide is public: no profile, CV, ranking or contact details.
 
+## Setup outside the repo
+When Rahul must set something up on a website (a cloud portal, GitHub settings, an account), give him in chat:
+- ONE prompt for Claude in Chrome that covers all of it, ready to paste, with exact names and values. The prompt must
+  tell Claude in Chrome to stop for his yes before creating anything or giving access, and never to open, show or
+  repeat a secret.
+- Separately, a list of what he must do by hand: signing in, payment, and creating, copying or pasting secrets.
+
+Never put a secret's value in either. Names of Key Vault secrets, vaults, resource groups and subscriptions go only in
+chat, never in repo files or `.brick/pr.md`.
+
 ## Stop and ask
 Ask Rahul only in the cases below. For anything else, take the option you would recommend and list it as a decision.
-In these cases, stop, give the question with your recommendation, and wait:
+
+Before asking, have `product-reviewer` check the questions: in the plan review, or with the brick number and "questions
+review" if they come up later. Drop a question marked `answered` only if the quoted line is his decision on this exact
+case. Take the option for one marked `decide` only if it is not a case below. List both in "Decisions made". Ask the
+rest; the reviewer's own opinion is not his yes. Ask everything once, with the plan. If a new case comes up later,
+stop then, and ask everything still open in one message.
+
+Number the questions. Each is at most 3 lines, in plain words, and ends with your recommendation, so that he can reply
+"all recommended". Then wait. The cases:
+- money (for running costs, see the limit below), his accounts and access, a task only he can do, deleting data,
+  changing a CLAUDE.md rule, or his personal taste where the guide has no answer and the choice is hard to change
+  later;
 - a new dependency, service, paid product, secret, OAuth scope or external site is needed;
 - a live call is needed that the spec does not list, or a site returns 403 or a challenge;
 - real data contradicts the spec in a way that changes what Rahul gets (for example, a rule drops more than a
