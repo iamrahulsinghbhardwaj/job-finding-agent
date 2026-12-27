@@ -13,7 +13,8 @@
 A role signal counts only while the role is open: its job, or the board job it was merged into, is
 active, and passes my normal job filter (pipeline/filter), first engineering posts included: a role I
 cannot take is no news. Nor is a role the email lists as a job, now (`in_email`) or before
-(repo.held_job_ids), nor one ranked Low for the current profile; an unranked role stays. A company
+(repo.held_job_ids), nor one ranked Low for the current profile, nor one still waiting for the AI to rank
+it (its news comes after that); a role never tried stays. A company
 left without news is not shown, so it is not recorded as shown either. A later role that fits has its
 own new_role signal (pipeline/signals).
 
@@ -45,6 +46,7 @@ from jobagent.db.suggest import CachedFit, OpenJob
 from jobagent.digest.render import days_text
 from jobagent.digest.select import CompanyLine, RoleNews, job_code, place_name, visa_now
 from jobagent.pipeline.filter import startup_job_passes
+from jobagent.pipeline.rank import RULE_MODEL
 from jobagent.pipeline.suggest import IST, clear_no, day_start, matching_roles, open_region
 from jobagent.pipeline.visa import INDIA_BASED, NO_SPONSORSHIP, REMOTE_OK
 
@@ -78,6 +80,7 @@ class Held:
     closed_roles: int = 0  # signals whose role is no longer open
     already_sent: int = 0  # signals of roles already emailed as a job
     in_this_email: int = 0  # signals of roles in the job sections of the same email
+    not_ranked: int = 0  # signals of roles waiting for the AI to rank them
     ranked_low: int = 0  # signals of roles ranked Low for the current profile
     not_matching: int = 0  # signals of roles that fail my job filter
 
@@ -98,7 +101,7 @@ class StartupLines:
             f"{h.new_batch} new batch waiting; left out: {h.cooling_off} cooling off, "
             f"{h.no_sponsorship} no sponsorship; role signals left out: {h.not_matching} not matching the "
             f"filter, {h.in_this_email} in this email's jobs, "
-            f"{h.already_sent} already emailed, {h.ranked_low} ranked Low, "
+            f"{h.already_sent} already emailed, {h.not_ranked} not ranked yet, {h.ranked_low} ranked Low, "
             f"{h.closed_roles} closed)"
         )
 
@@ -151,6 +154,7 @@ def startup_lines(
         not_matching=dropped["not_matching"],
         already_sent=dropped["already_sent"],
         in_this_email=dropped["in_this_email"],
+        not_ranked=dropped["not_ranked"],
         ranked_low=dropped["ranked_low"],
     )
     return StartupLines(tuple(hot), tuple(shots), held)
@@ -234,6 +238,7 @@ def _fresh_signals(
     dropped: Counter[str] = Counter()
     emailed = repo.held_job_ids(session)
     low = _ranked_low(session, effective_hash)
+    waiting = _not_ranked(session, effective_hash)
     for signal, job, board_job in session.execute(stmt):
         shown_at = shown.get(signal.company_id)
         if shown_at is not None and signal.created_at <= shown_at:
@@ -244,7 +249,7 @@ def _fresh_signals(
             if role is None:
                 dropped["closed"] += 1
                 continue
-            reason = _left_out(role, in_email=in_email, emailed=emailed, low=low)
+            reason = _left_out(role, in_email=in_email, emailed=emailed, waiting=waiting, low=low)
             if reason is not None:
                 dropped[reason] += 1
                 continue
@@ -253,7 +258,12 @@ def _fresh_signals(
 
 
 def _left_out(
-    job: Job, *, in_email: AbstractSet[int], emailed: AbstractSet[int], low: AbstractSet[int]
+    job: Job,
+    *,
+    in_email: AbstractSet[int],
+    emailed: AbstractSet[int],
+    waiting: AbstractSet[int],
+    low: AbstractSet[int],
 ) -> str | None:
     """Why an open role is no news (a Held field name), or None."""
     if not _passes_filter(job):
@@ -262,6 +272,8 @@ def _left_out(
         return "in_this_email"
     if job.id in emailed:
         return "already_sent"
+    if job.id in waiting:
+        return "not_ranked"
     return "ranked_low" if job.id in low else None
 
 
@@ -271,8 +283,19 @@ def _ranked_low(session: Session, effective_hash: str) -> frozenset[int]:
         select(Ranking.job_id)
         .join(Job, Job.id == Ranking.job_id)
         .where(
-            Ranking.effective_profile_hash == effective_hash, Ranking.fit == "Low", Job.status == repo.ACTIVE
+            Ranking.effective_profile_hash == effective_hash,
+            Ranking.fit == "Low",
+            Ranking.model != RULE_MODEL,
+            Job.status == repo.ACTIVE,
         )
+    )
+    return frozenset(session.scalars(stmt))
+
+
+def _not_ranked(session: Session, effective_hash: str) -> frozenset[int]:
+    """Jobs with only the rule score: the AI could not rank them yet."""
+    stmt = select(Ranking.job_id).where(
+        Ranking.effective_profile_hash == effective_hash, Ranking.model == RULE_MODEL
     )
     return frozenset(session.scalars(stmt))
 

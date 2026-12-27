@@ -16,7 +16,8 @@ stopped run). Then the digest
 (digest/select, digest/render) is written to out/digest.html and, unless --dry-run, sent once
 through Gmail (digest/send: record, send, mark; an interrupted send is reconciled first).
 Startups worth a cold email (digest/startups: Hot signals, and Take your shot while SUGGEST_ENABLED)
-are part of the digest. No new job and no such startup -> no email.
+are part of the digest. No new job and no such startup -> no email, unless AI ranking
+failed: that is one warning a day (db/rank_warning), with or without jobs.
 
 A full sending run starts with my reply commands (pipeline/commands: read from the bot inbox, applied once);
 their results open the next digest. A failure there is a summary line, never a stopped run.
@@ -61,16 +62,17 @@ from jobagent.core.registry import (
 from jobagent.core.settings import Settings
 from jobagent.core.timing import StepTimer
 from jobagent.core.tokens import Tokenizer, TokenizerError, ensure_encoding_file, load_tokenizer
-from jobagent.db import board_health, repo, run_times
+from jobagent.db import board_health, rank_warning, repo, run_times
 from jobagent.db import commands as command_store
 from jobagent.db import startup_boards as board_store
 from jobagent.db import yc_jobs as yc_store
+from jobagent.db.rank_warning import RankFailures
 from jobagent.db.session import make_engine
 from jobagent.digest.footer import footer_text
 from jobagent.digest.gmail import GmailMailer, Mailer, gmail_service, missing_gmail_settings
 from jobagent.digest.render import write_digest
 from jobagent.digest.replies import reply_block
-from jobagent.digest.select import Digest, ReplyBlock, select_digest
+from jobagent.digest.select import Digest, ReplyBlock, build_digest, select_digest
 from jobagent.digest.send import deliver, reconcile
 from jobagent.digest.startups import StartupLines, startup_lines
 from jobagent.ingest.yc_directory import ingest_if_due
@@ -83,7 +85,7 @@ from jobagent.pipeline.dedupe import DedupeKey, merge_yc_duplicates, stored_key
 from jobagent.pipeline.filter import FilterReport, filter_jobs
 from jobagent.pipeline.normalize import NormalizeStats
 from jobagent.pipeline.profile import CvError, OverridesError, ProfileError, ProfileSync, ensure_profile
-from jobagent.pipeline.rank import DEFAULT_TOKEN_BUDGET, RankRun, rank_survivors
+from jobagent.pipeline.rank import DEFAULT_TOKEN_BUDGET, RankRun, hold_unranked, rank_survivors
 from jobagent.pipeline.signals import detect as detect_signals
 from jobagent.pipeline.suggest import DEFAULT_TOKEN_BUDGET as SUGGEST_TOKEN_BUDGET
 from jobagent.pipeline.suggest import suggest_today
@@ -213,9 +215,11 @@ def format_rank(run: RankRun, ledger: LlmLedger) -> str:
         [
             "",
             "ranking",
-            f"  to rank: {r.candidates:,} survivors without an LLM ranking for this profile "
-            f"({r.skipped_stale:,} stale skipped, {r.refiltered_out:,} dropped by full-posting years)",
-            f"  ranked by LLM: {r.llm:,}; rule score: {sum(r.fallback.values()):,} ({fallback})",
+            f"  to rank: {r.candidates:,} jobs without an LLM ranking for this profile "
+            f"({r.retried:,} from earlier runs, {r.skipped_stale:,} stale skipped, "
+            f"{r.refiltered_out:,} dropped by full-posting years)",
+            f"  ranked by LLM: {r.llm:,}; "
+            f"waiting for the next run: {sum(r.fallback.values()):,} ({fallback})",
             f"  descriptions: {r.truncated:,} truncated, {r.no_description:,} missing, "
             f"{r.details_fetched:,} fetched, {r.descriptions_saved:,} saved; "
             f"fit corrected: {r.fit_mismatch:,}",
@@ -279,6 +283,8 @@ class RunOutput:
     passed_new: Counter[str]
     rank: RankRun | None = None
     ledger: LlmLedger | None = None
+    rank_failed: str | None = None  # nothing could be ranked: why, in plain words for the email
+    held: frozenset[int] = frozenset()  # then: the job ids kept for the next run
     rank_note: str | None = None  # why ranking was skipped or failed (safe to print)
     profile: ProfileSync | None = None
     yc_note: str | None = None  # the YC directory step (counts only)
@@ -518,6 +524,7 @@ async def _run(
     startup: StartupStep | None = None,
     yc_jobs: YcJobsStep | None = None,
     timer: StepTimer | None = None,
+    partial: bool = False,
 ) -> RunOutput:
     timer = timer or StepTimer()
     async with PoliteClient() as http:  # open for the whole run: ranking may call get_details
@@ -596,6 +603,7 @@ async def _run(
                     ledger=ledger,
                     run_id=result.run_id,
                     options=RANK_OPTIONS,
+                    retry_waiting=not partial,
                 )
                 session.commit()
             with timer.step("suggestions"):
@@ -610,10 +618,47 @@ async def _run(
                 )
         except RANK_ERRORS as exc:
             session.rollback()
-            return _with(output, ledger=ledger, rank_note=f"ranking failed: {exc}")
+            held, note = hold_step(session, survivors)
+            return _with(
+                output,
+                ledger=ledger,
+                rank_note=f"ranking failed: {exc}{note}",
+                rank_failed=rank_failed_text(exc),
+                held=held,
+            )
         finally:
             await client.close()
         return _with(output, rank=ranked, ledger=ledger, profile=profile, suggest_note=suggest_note)
+
+
+def rank_failed_text(exc: Exception) -> str:
+    """Why nothing could be ranked, in fixed plain words (never the message)."""
+    if isinstance(exc, LlmError):
+        return rank_warning.PLAIN[exc.reason]
+    if isinstance(exc, OverridesError):
+        return "the profile overrides file could not be read"
+    if isinstance(exc, CvError | ProfileError):
+        return "the CV could not be read"
+    return "a file it needs could not be downloaded"
+
+
+def hold_step(session: Session, survivors: Sequence[NormalizedJob]) -> tuple[frozenset[int], str]:
+    """Keep this run's new jobs for the next run (rank.hold_unranked), committed on its own: their ids, and
+    a note (counts and error type only)."""
+    try:
+        held = hold_unranked(session, survivors)
+        session.commit()
+    except Exception as exc:
+        session.rollback()
+        return frozenset(), f"; its jobs could not be kept ({type(exc).__name__})"
+    return frozenset(held), f"; {len(held):,} jobs kept for the next run"
+
+
+def rank_failures(output: RunOutput) -> RankFailures:
+    if output.rank_failed:
+        return RankFailures(dict.fromkeys(output.held, "step"), output.rank_failed)
+    jobs = {r.job_id: r.fallback for r in output.rank.ranked if r.fallback} if output.rank else {}
+    return RankFailures(jobs)
 
 
 async def suggest_step(
@@ -801,12 +846,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             startup = startup_step(board_config, all_companies, dry_run=args.dry_run, partial=partial)
             yc_jobs = yc_jobs_step(all_companies, dry_run=args.dry_run, partial=partial)
             output = asyncio.run(
-                _run(session, companies, specs, settings, yc, boards, startup, yc_jobs, clock.timer)
+                _run(session, companies, specs, settings, yc, boards, startup, yc_jobs, clock.timer, partial)
             )
             health_note = None
             if not args.dry_run and not partial:
                 health_note = health_step(session, output.crawl)
-            if output.profile is not None:
+            if output.profile is not None or output.rank_failed:
                 with clock.timer.step("digest"):
                     digest_lines, digest_code = digest_step(
                         session,
@@ -815,6 +860,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         settings=settings,
                         dry_run=args.dry_run,
                         clock=clock,
+                        failures=rank_failures(output),
                     )
             time_lines = finish_clock(session, clock)
     finally:
@@ -896,20 +942,22 @@ def write_and_count(digest: Digest) -> tuple[str, Path]:
     return f"{format_digest_counts(digest)}; {path.stat().st_size / 1024:.0f} KB", path
 
 
+NO_FAILURES = RankFailures()
 REPLIES_FAILED = "The results of your reply commands could not be shown in this run."
 STARTUPS_FAILED = "Hot signals and Take your shot could not be built in this run."
 
 
 def next_digest(
     session: Session,
-    profile: ProfileSync,
+    profile: ProfileSync | None,
     settings: Settings,
     now: datetime,
     clock: run_times.RunClock | None = None,
+    failures: RankFailures = NO_FAILURES,
 ) -> tuple[Digest | None, list[str]]:
     """The digest to send now, and counts-only lines about its startups. A bug in the startup sections
     must not cost the jobs: it is a line in the run summary and a warning in the email (a footer bug: the
-    line only)."""
+    line only). No profile (its step failed): no jobs and no startups, only the warnings and replies."""
     lines: list[str] = []
     warnings: tuple[str, ...] = ()
     startups, footer, replies = StartupLines(), None, ReplyBlock()
@@ -936,6 +984,23 @@ def next_digest(
     except Exception as exc:
         session.rollback()
         lines.append(f"board check: warning failed ({type(exc).__name__})")
+    rank_alert = None
+    try:
+        rank_alert = rank_warning.warning(session, failures, now.date())
+    except Exception as exc:
+        session.rollback()
+        lines.append(f"ranking warning: failed ({type(exc).__name__})")
+    if profile is None:
+        digest = build_digest(
+            (),
+            now.date(),
+            (*yc_store.warnings(session), *warnings),
+            commands=settings.commands_on,
+            replies=replies,
+            board_ids=board_ids,
+            rank_alert=rank_alert,
+        )
+        return digest, lines
     jobs = select_digest(session, profile.effective_hash, now.date())  # the job sections alone
     try:
         startups = startup_lines(
@@ -967,6 +1032,7 @@ def next_digest(
         commands=settings.commands_on,
         replies=replies,
         board_ids=board_ids,
+        rank_alert=rank_alert,
     )
     return digest, lines
 
@@ -976,19 +1042,20 @@ MailerFactory = Callable[[Settings], Mailer]
 
 def digest_step(
     session: Session,
-    profile: ProfileSync,
+    profile: ProfileSync | None,
     *,
     run_id: int,
     settings: Settings,
     dry_run: bool,
     clock: run_times.RunClock | None = None,
+    failures: RankFailures = NO_FAILURES,
     mailer_factory: MailerFactory = GmailMailer.from_settings,
 ) -> tuple[list[str], int]:
     """Build the digest, write out/digest.html, and (unless dry_run) send it exactly once.
     Returns lines to print (counts only) and an exit code (1 when a send failed or cannot run)."""
     now = now_utc()
     if dry_run:
-        digest, notes = next_digest(session, profile, settings, now, clock)
+        digest, notes = next_digest(session, profile, settings, now, clock, failures)
         if digest is None:
             return [*notes, "digest: no new jobs, no digest"], 0
         counts, path = write_and_count(digest)
@@ -996,7 +1063,7 @@ def digest_step(
 
     missing = missing_gmail_settings(settings)
     if missing:
-        digest, notes = next_digest(session, profile, settings, now, clock)
+        digest, notes = next_digest(session, profile, settings, now, clock, failures)
         written = " ({} -> {})".format(*write_and_count(digest)) if digest else ""
         return [f"digest not sent: missing {', '.join(missing)}{written}", *notes], 1
 
@@ -1012,7 +1079,7 @@ def digest_step(
     if settled.errors:
         lines += [f"digest reconcile failed, jobs held back: {e}" for e in settled.errors]
         code = 1
-    digest, notes = next_digest(session, profile, settings, now, clock)
+    digest, notes = next_digest(session, profile, settings, now, clock, failures)
     lines += notes
     if digest is None:
         return [*lines, "digest: no new jobs, no email"], code

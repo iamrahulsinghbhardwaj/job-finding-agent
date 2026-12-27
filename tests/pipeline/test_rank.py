@@ -275,6 +275,29 @@ async def test_two_failures_fall_back_to_the_rule_score() -> None:
     assert tokens.used == 1200  # only the billed refusal counts: 1000 in + 200 out
 
 
+def refused(status: int, code: str | None) -> openai.APIStatusError:
+    request = httpx2.Request("POST", "https://api.openai.com/v1/chat/completions")
+    response = httpx2.Response(status, request=request)
+    return openai.APIStatusError("quotes the request", response=response, body={"code": code})
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "why"), [(429, "insufficient_quota", "no_credit"), (401, "invalid_api_key", "bad_key")]
+)
+async def test_empty_credit_or_a_refused_key_stops_the_calls(status: int, code: str, why: str) -> None:
+    fake = FakeOpenAI(completion(result()), refused(status, code))  # a third call would find no answer
+    ranked, _, tokens = await rank(fake, inputs(30), concurrency=1)
+    assert [r.fallback for r in ranked] == [None] + [why] * 29
+    assert len(fake.requests) == 2
+    assert tokens.used == 1200
+
+
+async def test_a_rate_limit_does_not_stop_the_other_jobs() -> None:
+    fake = FakeOpenAI(refused(429, "rate_limit_exceeded"), refused(429, None), completion(result()))
+    ranked, _, _ = await rank(fake, inputs(2), concurrency=1)
+    assert [r.fallback for r in ranked] == ["rate_limit", None]
+
+
 async def test_budget_stop_uses_the_rule_score_without_calling() -> None:
     fake = FakeOpenAI()
     ranked, _, tokens = await rank(fake, inputs(3), budget=100)

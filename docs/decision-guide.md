@@ -59,6 +59,7 @@ Use these as precedents: find the closest case first.
 | "5 to reach out to" above plain news | "5 startups with news" | Rule 6 |
 | A step failed and only the run log or summary said so | Once: run summary. Two runs in a row, or any failed backup: tell him in the email | He does not read logs (15) |
 | Runs close to the time limit | Find the slow step | Rule 18 |
+| 47 new companies, planned as 8 small batches | Prefer one PR with a limit in the code over many small batches | Rule 17 |
 | Opening a link could mark a job as applied | Needs a tap | Mail scanners open links (10) |
 | A scoring prompt tuned again and again to made-up cases | Stop after the agreed rounds | It was fitting the test, not the goal (13) |
 

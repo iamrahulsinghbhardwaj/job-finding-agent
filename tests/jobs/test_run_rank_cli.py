@@ -58,7 +58,7 @@ def ledger() -> LlmLedger:
 def test_rank_summary_is_counts_only() -> None:
     items = run(ranked(88, "Senior Backend Engineer"), ranked(40, "Platform Engineer", fallback="budget"))
     text = format_rank(items, ledger())
-    assert "ranked by LLM: 1; rule score: 1 (budget 1)" in text
+    assert "ranked by LLM: 1; waiting for the next run: 1 (budget 1)" in text
     assert "2,000 in (75% cached) / 100 out" in text
     assert "budget 12,345 of 1,000,000" in text
     assert "cost $0.0002" in text

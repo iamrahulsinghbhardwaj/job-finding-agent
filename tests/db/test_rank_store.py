@@ -218,7 +218,7 @@ async def test_logs_counts_never_job_text(session: Session, caplog: pytest.LogCa
     run_id = store(session, jobs)
     with caplog.at_level(logging.DEBUG):
         await rank(session, jobs, FakeOpenAI(answer()), run_id)
-    assert "rank: 1 candidates, 1 by LLM, 0 rule (none), cached" in caplog.text
+    assert "rank: 1 candidates, 1 by LLM, 0 waiting (none), cached" in caplog.text
     assert "no prompt caching" in caplog.text  # the fake tokenizer's prefix is under 1,024
     for secret in (SECRET_TEXT, "Senior Backend Engineer", "Same stack", "logistics"):
         assert secret not in caplog.text

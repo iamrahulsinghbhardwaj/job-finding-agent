@@ -200,7 +200,7 @@ Reference endpoints:
 - **Failures:** a 404/410, or a Greenhouse board whose jobs name another company (`company_name`; Lever and Ashby jobs carry no company name), adds 1 to `source.failed_runs`; a good fetch (an empty board too) resets it. At **3 in a row** the source goes `stale`, its active jobs go stale, and `board_check` says `stale` with `retry_after` = now + `retry_days`, so board detection looks at the company again (finding the same board makes the source active again). Timeouts and 5xx leave the count alone (dead_letter as usual).
 - **A 403 or block** marks the source `blocked` (type, host and date) and `board_check` `blocked` (no automatic retry), closes its jobs, and stops its host for the rest of the run (for Ashby: every Ashby board). No workarounds.
 - **Kept from the boards (display only):** `job.workplace_type` (remote / hybrid / onsite: Ashby `workplaceType`/`isRemote`, Lever `workplaceType`; Greenhouse says nothing, so only "Remote" in the location sets it), `job.pay_text` (Ashby's pay summary when the board shows pay, Lever's `salaryRange`; structured salary comes with the visa-label brick) and `job.secondary_locations` (Ashby `secondaryLocations`). Secondary locations are kept **apart** from `location_raw`: the job id, the country, the Tier 1 location filter, dedupe, the digest section and the "already emailed" check see exactly what they saw before.
-- **Ranking order:** every survivor is ranked; the token budget goes to companies.yaml jobs first, then startup jobs that can be applied to (India, Europe hubs, remote including India), then other startup jobs. What the budget cannot cover gets the rule score now and an LLM ranking in a later run.
+- **Ranking order:** every survivor is ranked; the token budget goes to companies.yaml jobs first, then startup jobs that can be applied to (India, Europe hubs, remote including India), then other startup jobs. What the budget cannot cover waits for a later run (§8, AI ranking failed).
 - **Digest:** startup jobs are stored and ranked but not emailed yet: the digest selects Tier 1 only (India, Europe). The Tier 1 Startups "Open roles" section is Brick 26.
 - **Dry run** (`python -m jobagent.jobs.startups --dry-run [--limit N]`) fetches the boards and prints each one's job count (company slug, platform, count); it writes nothing and reads no column added by migration 0012. The main `run --dry-run` and `--company` runs skip the startup crawl.
 
@@ -292,7 +292,9 @@ Each job line: score badge · job code · company · title · location · requir
 
 **Slow runs:** a run that passes 16 of its 20 minutes, or never finishes, is one line in the warnings box: its own email if there is one, else the next email sent, and once only. Each full sending run records its time and slowest step in `ingest_run` (name `run_time`, `db/run_times.py`). A failure before the process starts (install, migration) leaves no row and is not reported this way. The run summary shows the time of every step, and each step is logged as it ends.
 
-**Warnings** appear above the sections of the next digest sent (Brick 27): the YC directory blocked for 3 runs in a row (it skips every run after a block until `--unblock`, so the runs started since the block are counted), and the YC job pages host blocked 3 runs in a row. A warning alone sends no email.
+**Warnings** appear above the sections of the next digest sent (Brick 27): the YC directory blocked for 3 runs in a row (it skips every run after a block until `--unblock`, so the runs started since the block are counted), and the YC job pages host blocked 3 runs in a row. A warning alone sends no email, except the next one.
+
+**AI ranking failed** (`db/rank_warning.py`): a job the AI could not rank (errors, empty credit, or the run's token budget used up) is never emailed with a rough score. It keeps the rule score as a marker (`ranking.model = "rule"`), and every run tries it again from the database, even when its board is not read that day or the CV has changed since. When the CV or profile step fails, the run's new jobs are kept the same way. `--company` runs do not retry them. Its news waits too (Hot signals). An identical posting of a ranked job still counts as that job. The email says why and how many jobs are waiting, as its first warning, at most once a day; it is sent even with nothing else to show, also when the CV or profile step failed and nothing could be ranked. A failed send says it again. Empty credit or a refused key stops the AI calls for the rest of the ranking step.
 
 **Broken boards** (`db/board_health.py`): one warning line names every companies.yaml board that failed two full sending runs in a row, and since when. Failed: any error (gone, 403, timeout, not stored), or a Greenhouse, Lever or Ashby board that lists nothing although we have stored jobs from it. Each outage is said in one email; a failed send says it again, and a board that recovers and breaks again is a new outage. The state is in `source.crawl_state["health"]`. Dry runs and `--company` runs do not count.
 
@@ -388,7 +390,7 @@ Python, free tiers only, public repo. At this scale one async process per run re
 | Models | Pydantic | One validated schema for jobs, configs, LLM output |
 | Store | Neon Postgres, Free plan, via SQLAlchemy + Alembic | Permanent free plan (1 GB storage, 100 CU-hours/month per project); two ~10-minute runs a day use a few CU-hours; scales to zero between runs |
 | CV | PDF in a private Azure Blob container, read with a read-only SAS URL | Update the CV by re-uploading the same blob; the next run picks it up |
-| LLM | OpenAI API (existing credits): small model for ranking with Structured Outputs, stronger model for agents | The one paid piece; rule-score fallback; monthly budget cap set in OpenAI |
+| LLM | OpenAI API (existing credits): small model for ranking with Structured Outputs, stronger model for agents | The one paid piece; a job it cannot rank waits for the next run; monthly budget cap set in OpenAI |
 | Email | Gmail API (send digest, create drafts, read replies) | Drafts land in my own inbox |
 | Secrets | GitHub Actions secrets: `OPENAI_API_KEY`, `DATABASE_URL`, `GMAIL_TOKEN`, `CV_BLOB_SAS_URL` | Nothing sensitive committed |
 | Tracker | Export of Company + Outreach to a sheet | Full startup list lives outside the email |
@@ -425,8 +427,8 @@ The main failure mode is silent: a source quietly returns zero jobs because the 
 | Source breaks silently | Today: two failed or empty full runs in a row (companies.yaml boards, §8). Later: job count below 30% of its 7-day average, or schema hash changes | Today: one warning line in the digest. Later: mark unhealthy, trigger discovery agent |
 | Source errors (403, 429, timeout) | Error rate per source | Backoff retries, then a dead-letter table; run continues |
 | Duplicate email on retry | Run table stores emailed job IDs | Skip anything already sent |
-| LLM cost spike | Cost per run logged | Hard budget per run; over budget → rank top N by rule score only |
-| Bad LLM output | JSON schema validation | Retry once, else fall back to rule score |
+| LLM cost spike | Cost per run logged | Hard budget per run; over budget → the rest wait for the next run, with a digest warning (§8) |
+| Bad LLM output | JSON schema validation | Retry once, else the job waits for the next run, with a digest warning (§8) |
 | Whole run fails | No Run row by 09:00 / 19:00 IST | Alert email |
 | Trigger misfire (Logic App fails or stops firing) | Azure Monitor alert on failed Logic App runs (minutes); health check: no successful timer run for 26 h; GitHub's token-expiry email | Fix the token or the Logic App; a missed slot loses nothing, as the next run emails everything new since the last |
 
